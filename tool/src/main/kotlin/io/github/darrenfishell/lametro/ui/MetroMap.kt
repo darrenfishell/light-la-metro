@@ -83,7 +83,9 @@ private class MapModel(index: MetroIndex, val style: MapStyle) {
         line.id to line.geo.map { geoWorld(it[0], it[1]) }
     }
     val coast: List<List<Offset>> = index.data.basemap.coast.map { run -> run.map { geoWorld(it[0], it[1]) } }
-    val roads: List<List<Offset>> = index.data.basemap.roads.map { r -> r.points.map { geoWorld(it[0], it[1]) } }
+    val roadsByKind: Map<String, List<List<Offset>>> = index.data.basemap.roads
+        .groupBy { it.kind.ifEmpty { "freeway" } }
+        .mapValues { (_, roads) -> roads.map { r -> r.points.map { geoWorld(it[0], it[1]) } } }
 
     private val lineStops: Map<String, Set<String>> = lines.associate { it.id to it.schematicStations.toSet() }
     private val lineEnds: Map<String, Set<String>> =
@@ -201,9 +203,18 @@ fun MetroMap(
         val paper = colors.background
         val faint = colors.contentSecondary
 
+        val zoomedIn = if (canvasSize.width > 0f) scale / fitScaleFor(canvasSize) else 1f
+
         if (style == MapStyle.Geographic) {
             model.coast.forEach { drawPolyline(it.map(::toScreen), faint, 1.5.dp.toPx()) }
-            model.roads.forEach { drawPolyline(it.map(::toScreen), faint.copy(alpha = 0.45f), 1.dp.toPx()) }
+            // Freeways always; primary arterials near the rail network once zoomed in.
+            fun roadLayer(kind: String, alpha: Float, widthDp: Float) {
+                model.roadsByKind[kind].orEmpty().forEach {
+                    drawPolyline(it.map(::toScreen), faint.copy(alpha = alpha), widthDp.dp.toPx())
+                }
+            }
+            roadLayer("freeway", 0.55f, 1.4f)
+            if (zoomedIn > 1.35f) roadLayer("arterial", 0.4f, 1.1f)
         }
 
         drawNetwork(model, style, ::toScreen, ink, paper)
@@ -230,7 +241,6 @@ fun MetroMap(
 
         drawTerminusBullets(model, style, ::toScreen, ink, paper, measurer, placed)
 
-        val zoomedIn = scale / fitScaleFor(Size(size.width, size.height))
         val ordered = model.stations.sortedWith(
             compareByDescending<Station> { it.id == selectedId }
                 .thenByDescending { it.lines.size }
@@ -248,23 +258,29 @@ fun MetroMap(
             )
         }
 
-        if (zoomedIn > 1.3f || style == MapStyle.Geographic) {
-            index.data.landmarks.forEach { lm ->
-                val anchor = if (style == MapStyle.Geographic) {
-                    toScreen(geoWorld(lm.lat, lm.lon))
-                } else {
-                    lm.nearStation?.let { model.world[it] }?.let(::toScreen) ?: return@forEach
-                }
-                if (style == MapStyle.Geographic) {
-                    val h = 3.dp.toPx()
-                    drawRect(faint, Offset(anchor.x - h, anchor.y - h), Size(2 * h, 2 * h))
-                }
-                placeLabel(
-                    measurer, lm.name, anchor, 10.dp.toPx(),
-                    labelStyle.copy(fontStyle = FontStyle.Italic, fontSize = labelStyle.fontSize * 0.92f), faint, paper, placed,
-                    preferBelow = true,
-                )
+        val landmarkMinZoom = mapOf(
+            "airport" to 0f, "stadium" to 0.8f, "university" to 1.1f, "landmark" to 1.0f,
+            "hospital" to 1.7f, "museum" to 1.9f, "park" to 2.3f, "shopping" to 2.5f,
+        )
+        index.data.landmarks.forEach { lm ->
+            val onDiagram = style != MapStyle.Geographic
+            // Schematic only gets a few orientation anchors; the dense OSM set is geographic-only.
+            if (onDiagram && lm.kind !in setOf("airport", "stadium", "landmark")) return@forEach
+            if (!onDiagram && zoomedIn < (landmarkMinZoom[lm.kind] ?: 1.2f)) return@forEach
+            val anchor = if (style == MapStyle.Geographic) {
+                toScreen(geoWorld(lm.lat, lm.lon))
+            } else {
+                lm.nearStation?.let { model.world[it] }?.let(::toScreen) ?: return@forEach
             }
+            if (style == MapStyle.Geographic) {
+                val h = 3.dp.toPx()
+                drawRect(faint, Offset(anchor.x - h, anchor.y - h), Size(2 * h, 2 * h))
+            }
+            placeLabel(
+                measurer, lm.name, anchor, 10.dp.toPx(),
+                labelStyle.copy(fontStyle = FontStyle.Italic, fontSize = labelStyle.fontSize * 0.92f), faint, paper, placed,
+                preferBelow = true,
+            )
         }
 
         drawLegend(measurer, labelStyle, ink, paper)

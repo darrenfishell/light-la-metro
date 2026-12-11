@@ -3,9 +3,9 @@
 
 Usage: python3 scripts/metro_data/build.py [--refresh]
 
-Downloads (and caches in .cache/) Metro's rail and bus GTFS from GitLab plus
-Natural Earth coastline/roads, then writes one JSON asset that the tool reads
-at startup. Standard library only.
+Downloads (and caches in .cache/) Metro's rail and bus GTFS from GitLab, Natural
+Earth coastline, and OpenStreetMap roads/places via Overpass, then writes one
+JSON asset that the tool reads at startup. Standard library only.
 """
 
 import argparse
@@ -16,7 +16,11 @@ import io
 import json
 import math
 import os
+import re
 import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -28,8 +32,58 @@ SOURCES = {
     "gtfs_rail.zip": "https://gitlab.com/LACMTA/gtfs_rail/-/raw/master/gtfs_rail.zip",
     "gtfs_bus.zip": "https://gitlab.com/LACMTA/gtfs_bus/-/raw/master/gtfs_bus.zip",
     "ne_10m_coastline.geojson": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson",
-    "ne_10m_roads.geojson": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_roads.geojson",
 }
+
+# Prefer public mirrors; the main overpass-api.de instance bans some automated clients.
+OVERPASS_URLS = [
+    "https://z.overpass-api.de/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass-api.de/api/interpreter",
+]
+
+# Road classes drawn at increasing zoom. Skip *_link ramps — they balloon the asset.
+ROAD_QUERIES = {
+    "freeway": 'way["highway"~"^(motorway|trunk)$"]',
+    # Primary only — secondary streets nearly double the asset for little orientation gain.
+    "arterial": 'way["highway"="primary"]',
+}
+ROAD_SIMPLIFY_M = {"freeway": 120, "arterial": 80}
+
+# Stable place types only — no cafes/shops that churn. Caps keep the asset small.
+PLACE_QUERY = """
+(
+  nwr["aeroway"="aerodrome"]["name"]({bbox});
+  nwr["amenity"="university"]["name"]({bbox});
+  nwr["amenity"="college"]["name"]({bbox});
+  nwr["amenity"="hospital"]["name"]["emergency"="yes"]({bbox});
+  nwr["leisure"="stadium"]["name"]({bbox});
+  nwr["tourism"="museum"]["name"]({bbox});
+  nwr["leisure"="park"]["name"]["wikidata"]({bbox});
+  nwr["shop"="mall"]["name"]({bbox});
+);
+"""
+PLACE_KIND = {
+    ("aeroway", "aerodrome"): "airport",
+    ("amenity", "university"): "university",
+    ("amenity", "college"): "university",
+    ("amenity", "hospital"): "hospital",
+    ("leisure", "stadium"): "stadium",
+    ("tourism", "museum"): "museum",
+    ("leisure", "park"): "park",
+    ("shop", "mall"): "shopping",
+}
+PLACE_CAP = {"airport": 20, "university": 25, "hospital": 40, "stadium": 25, "museum": 40, "park": 60, "shopping": 30}
+PLACE_MERGE_M = 350
+# OSM campus/park tagging is noisy ("Chemistry", "Building 1111", unnamed lots).
+PLACE_JUNK = re.compile(
+    r"\b(building|bldg|hall|pool|chemistry|parking|garage|lot|wing|annex|dorm|"
+    r"field\s*\d|room|lab|library|center\s*\d)\b",
+    re.I,
+)
+PLACE_KEEP_UNIVERSITY = re.compile(
+    r"\b(university|college|ucla|usc|cal\s*state|caltech|loyola|pepperdine|occidental)\b",
+    re.I,
+)
 
 # letter, GTFS route_id, realtime agency, mode
 LINES = [
@@ -44,34 +98,36 @@ LINES = [
 ]
 
 BBOX = (33.70, 34.33, -118.65, -117.95)  # lat min, lat max, lon min, lon max
+# south,west,north,east for Overpass bbox filters
+OVERPASS_BBOX = f"{BBOX[0]},{BBOX[2]},{BBOX[1]},{BBOX[3]}"
 
 RAIL_MERGE_M = 120
 # Busway stops that belong to a rail station farther away than BUSWAY_MERGE_M.
 BUSWAY_RENAME = {"Union Station Patsaouras Bus Plaza": "Union"}
 BUSWAY_MERGE_M = 250
 
-# Approximate positions, hand-placed.
+# Hand-placed anchors that should always show; kind drives zoom LOD with OSM places.
 LANDMARKS = [
-    ("LAX", 33.9416, -118.4085),
-    ("Dodger Stadium", 34.0739, -118.2400),
-    ("SoFi Stadium", 33.9535, -118.3392),
-    ("Hollywood Bowl", 34.1122, -118.3391),
-    ("Santa Monica Pier", 34.0083, -118.4987),
-    ("USC", 34.0224, -118.2851),
-    ("Universal Studios", 34.1381, -118.3534),
-    ("Griffith Observatory", 34.1184, -118.3004),
-    ("Crypto.com Arena", 34.0430, -118.2673),
-    ("Rose Bowl", 34.1613, -118.1676),
-    ("Aquarium of the Pacific", 33.7621, -118.1967),
-    ("Getty Center", 34.0780, -118.4741),
-    ("UCLA", 34.0689, -118.4452),
-    ("LACMA", 34.0639, -118.3592),
-    ("Hollywood Sign", 34.1341, -118.3215),
-    ("Venice Beach", 33.9850, -118.4695),
-    ("Burbank Airport", 34.2007, -118.3587),
-    ("Cal State LA", 34.0667, -118.1684),
-    ("Port of LA", 33.7405, -118.2720),
-    ("Pasadena City Hall", 34.1478, -118.1445),
+    ("LAX", 33.9416, -118.4085, "airport"),
+    ("Dodger Stadium", 34.0739, -118.2400, "stadium"),
+    ("SoFi Stadium", 33.9535, -118.3392, "stadium"),
+    ("Hollywood Bowl", 34.1122, -118.3391, "stadium"),
+    ("Santa Monica Pier", 34.0083, -118.4987, "landmark"),
+    ("USC", 34.0224, -118.2851, "university"),
+    ("Universal Studios", 34.1381, -118.3534, "landmark"),
+    ("Griffith Observatory", 34.1184, -118.3004, "landmark"),
+    ("Crypto.com Arena", 34.0430, -118.2673, "stadium"),
+    ("Rose Bowl", 34.1613, -118.1676, "stadium"),
+    ("Aquarium of the Pacific", 33.7621, -118.1967, "museum"),
+    ("Getty Center", 34.0780, -118.4741, "museum"),
+    ("UCLA", 34.0689, -118.4452, "university"),
+    ("LACMA", 34.0639, -118.3592, "museum"),
+    ("Hollywood Sign", 34.1341, -118.3215, "landmark"),
+    ("Venice Beach", 33.9850, -118.4695, "park"),
+    ("Burbank Airport", 34.2007, -118.3587, "airport"),
+    ("Cal State LA", 34.0667, -118.1684, "university"),
+    ("Port of LA", 33.7405, -118.2720, "landmark"),
+    ("Pasadena City Hall", 34.1478, -118.1445, "landmark"),
 ]
 
 
@@ -480,17 +536,83 @@ def build(refresh):
         "serviceDates": service_dates,
         "lines": lines_out,
         "stations": stations_out,
-        "basemap": basemap(refresh),
-        "landmarks": [{"name": n, "lat": a, "lon": b, **landmark_schematic(n, a, b, stations_out)} for n, a, b in LANDMARKS],
+        "basemap": basemap(refresh, stations_out),
+        "landmarks": build_landmarks(stations_out, refresh),
     }
 
 
-def landmark_schematic(name, lat, lon, stations):
+def landmark_schematic(lat, lon, stations):
     candidates = [s for s in stations if "sx" in s and not s["minor"]]
     if not candidates:
         return {}
     near = min(candidates, key=lambda s: meters((lat, lon), (s["lat"], s["lon"])))
     return {"nearStation": near["id"]}
+
+
+def build_landmarks(stations, refresh):
+    """Hand anchors first, then OSM stable places that aren't already nearby."""
+    out = []
+    for name, lat, lon, kind in LANDMARKS:
+        out.append({"name": name, "lat": lat, "lon": lon, "kind": kind, **landmark_schematic(lat, lon, stations)})
+
+    by_kind = collections.defaultdict(list)
+    for el in overpass_elements(PLACE_QUERY.format(bbox=OVERPASS_BBOX), "osm_places.json", refresh):
+        tags = el.get("tags") or {}
+        kind = place_kind(tags)
+        if not kind:
+            continue
+        name = clean_place_name(tags.get("name", ""), kind)
+        if not name:
+            continue
+        lat, lon = element_latlon(el)
+        if lat is None or not (BBOX[0] <= lat <= BBOX[1] and BBOX[2] <= lon <= BBOX[3]):
+            continue
+        by_kind[kind].append((name, lat, lon))
+
+    for kind, cap in PLACE_CAP.items():
+        # Prefer shorter proper names; parks/malls get noisy otherwise.
+        candidates = sorted(by_kind.get(kind, []), key=lambda t: (len(t[0]), t[0].lower()))
+        kept = 0
+        for name, lat, lon in candidates:
+            if kept >= cap:
+                break
+            if any(meters((lat, lon), (p["lat"], p["lon"])) < PLACE_MERGE_M for p in out):
+                continue
+            out.append({"name": name, "lat": lat, "lon": lon, "kind": kind, **landmark_schematic(lat, lon, stations)})
+            kept += 1
+    return out
+
+
+def place_kind(tags):
+    for (key, value), kind in PLACE_KIND.items():
+        if tags.get(key) == value:
+            return kind
+    return None
+
+
+def clean_place_name(name, kind):
+    name = " ".join(name.split())
+    # Drop campus-building noise ("UCLA - Boelter Hall").
+    if " - " in name and len(name) > 28:
+        name = name.split(" - ", 1)[0].strip()
+    if PLACE_JUNK.search(name):
+        return ""
+    if kind == "university" and not PLACE_KEEP_UNIVERSITY.search(name):
+        return ""
+    if kind == "park" and len(name) < 6:
+        return ""
+    return name[:40]
+
+
+def element_latlon(el):
+    if "lat" in el and "lon" in el:
+        return el["lat"], el["lon"]
+    if "center" in el:
+        return el["center"]["lat"], el["center"]["lon"]
+    geom = el.get("geometry") or []
+    if geom:
+        return geom[len(geom) // 2]["lat"], geom[len(geom) // 2]["lon"]
+    return None, None
 
 
 def dedupe(seq):
@@ -524,11 +646,54 @@ def derive_tracks(departing):
     return sorted(groups.values(), key=lambda tr: min((line_order(s["line"]), s["dir"]) for s in tr))
 
 
-def basemap(refresh):
+def overpass_elements(inner_ql, cache_name, refresh):
+    """Run an Overpass query body (without the outer wrapper) and cache the JSON."""
+    os.makedirs(CACHE, exist_ok=True)
+    path = os.path.join(CACHE, cache_name)
+    if refresh or not os.path.exists(path) or os.path.getsize(path) < 1000:
+        # Tiny/error payloads (bans, empty mirrors) should not stick in the cache.
+        query = f"[out:json][timeout:300];\n{inner_ql}\nout body center geom;"
+        print(f"overpass {cache_name}", file=sys.stderr)
+        body = urllib.parse.urlencode({"data": query}).encode("utf-8")
+        last_err = None
+        raw = None
+        for url in OVERPASS_URLS:
+            for attempt in range(3):
+                try:
+                    req = urllib.request.Request(
+                        url, data=body, method="POST",
+                        headers={"User-Agent": "light-la-metro-build/0.1 (stdlib; metro.json bake)"},
+                    )
+                    with urllib.request.urlopen(req, timeout=360) as resp:
+                        raw = resp.read()
+                    probe = json.loads(raw)
+                    if probe.get("error"):
+                        raise urllib.error.URLError(probe["error"])
+                    if "elements" not in probe:
+                        raise urllib.error.URLError("overpass response missing elements")
+                    with open(path, "wb") as f:
+                        f.write(raw)
+                    print(f"  via {url} ({len(probe.get('elements', []))} elements)", file=sys.stderr)
+                    last_err = None
+                    break
+                except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
+                    last_err = err
+                    wait = 8 * (attempt + 1)
+                    print(f"  {url} failed ({err}); retry in {wait}s", file=sys.stderr)
+                    time.sleep(wait)
+            if last_err is None:
+                break
+        if last_err is not None:
+            raise last_err
+    return json.load(open(path)).get("elements", [])
+
+
+def basemap(refresh, stations):
     def inb(lon, lat):
         return BBOX[0] <= lat <= BBOX[1] and BBOX[2] <= lon <= BBOX[3]
 
     def clip_runs(coords):
+        # Natural Earth is lon,lat; OSM geometry below is lat,lon already.
         runs, cur = [], []
         for lon, lat in coords:
             if inb(lon, lat):
@@ -543,19 +708,51 @@ def basemap(refresh):
     def lines_of(geom):
         return geom["coordinates"] if geom["type"] == "MultiLineString" else [geom["coordinates"]]
 
+    # Arterials only earn their keep near the network; freeways stay region-wide for orientation.
+    hubs = [(s["lat"], s["lon"]) for s in stations if not s.get("minor")]
+    arterial_radius_m = 1600
+
+    def near_hub(pts):
+        for p in pts[:: max(1, len(pts) // 4)]:
+            for h in hubs:
+                if meters(p, h) <= arterial_radius_m:
+                    return True
+        return False
+
     coast = []
     for f in json.load(open(fetch("ne_10m_coastline.geojson", refresh)))["features"]:
         for ln in lines_of(f["geometry"]):
             for run in clip_runs(ln):
                 coast.append(rounded(simplify(run, 60)))
+
     roads = []
-    for f in json.load(open(fetch("ne_10m_roads.geojson", refresh)))["features"]:
-        p = f["properties"]
-        if p.get("type") != "Major Highway" or p.get("level") not in ("Interstate", "Federal", "State"):
-            continue
-        for ln in lines_of(f["geometry"]):
-            for run in clip_runs(ln):
-                roads.append({"label": p.get("label") or p.get("name"), "points": rounded(simplify(run, 80))})
+    for kind, selector in ROAD_QUERIES.items():
+        ql = f"(\n  {selector}({OVERPASS_BBOX});\n);"
+        for el in overpass_elements(ql, f"osm_roads_{kind}.json", refresh):
+            geom = el.get("geometry") or []
+            if len(geom) < 2:
+                continue
+            run, runs = [], []
+            for p in [(p["lat"], p["lon"]) for p in geom]:
+                if inb(p[1], p[0]):
+                    run.append(p)
+                elif run:
+                    if len(run) > 1:
+                        runs.append(run)
+                    run = []
+            if len(run) > 1:
+                runs.append(run)
+            tags = el.get("tags") or {}
+            # Labels only on freeways with a route number — names bloat the JSON.
+            label = tags.get("ref") if kind == "freeway" else None
+            for r in runs:
+                if kind == "arterial" and not near_hub(r):
+                    continue
+                roads.append({
+                    "label": label,
+                    "kind": kind,
+                    "points": rounded(simplify(r, ROAD_SIMPLIFY_M[kind])),
+                })
     return {"bbox": list(BBOX), "coast": coast, "roads": roads}
 
 

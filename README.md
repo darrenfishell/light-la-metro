@@ -5,7 +5,7 @@ A Light Phone III tool for riding LA Metro rail and the G and J busways. It is b
 - **Home**: pick a line (letter icons down the left, antenna above them) or open the map. Location stays off until you tap the antenna; with a fix, Home suggests the nearest station and narrows the icons to the lines that stop there.
 - **Line**: stations top to bottom with compass captions (north/south or east/west). Flip the list with the reverse icon in the top bar. With location on, the nearest stop on that line is marked. The A Line turns at Union — east/west above, north/south below.
 - **Station**: platforms listed by level, each track shows where it goes ("toward Pico"), and the next trains show live minutes when Metro reports them, or scheduled times otherwise. Transfers say whether to go up or down.
-- **Map**: a schematic diagram of the system, or a geographic map with coastline, freeways and landmarks. Pinch or double-tap to zoom; tap a station to open it.
+- **Map**: a schematic diagram of the system, or a geographic map with coastline, OSM roads and stable places (airports, campuses, hospitals, parks…). Pinch or double-tap to zoom; streets and places densify as you zoom in.
 - **Service**: trains running, canceled trips and skipped stops per rail line, from Metro's live feed, plus how current the bundled schedule is.
 
 | Home | Nearby | A Line · east | A Line · Union | Station | Map |
@@ -52,7 +52,7 @@ python3 scripts/metro_data/build.py            # uses cached downloads in script
 python3 scripts/metro_data/build.py --refresh  # re-downloads Metro GTFS and Natural Earth
 ```
 
-The script needs only the Python 3 standard library. It reads Metro's [rail](https://gitlab.com/LACMTA/gtfs_rail) and [bus](https://gitlab.com/LACMTA/gtfs_bus) GTFS feeds and [Natural Earth](https://www.naturalearthdata.com/) coastline and roads, plus two hand-maintained files:
+The script needs only the Python 3 standard library. It reads Metro's [rail](https://gitlab.com/LACMTA/gtfs_rail) and [bus](https://gitlab.com/LACMTA/gtfs_bus) GTFS feeds, [Natural Earth](https://www.naturalearthdata.com/) coastline, and OpenStreetMap via Overpass mirrors (freeways region-wide, primary arterials near stations, plus stable places: airports, universities, hospitals, stadiums, museums, notable parks, malls). OSM extracts are cached under `scripts/metro_data/.cache/`. Also two hand-maintained files:
 
 - `scripts/metro_data/levels.json`: which level each platform is on at transfer stations, used for the up/down hints. These are marked unverified until checked against Metro's station maps.
 - `scripts/metro_data/schematic.json`: anchor positions for the diagram.

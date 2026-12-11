@@ -84,8 +84,22 @@ data class Basemap(
     val roads: List<Road> = emptyList(),
 )
 
+/**
+ * [kind] is freeway or arterial — geographic map draws arterials once zoomed in.
+ * Older assets without [kind] are treated as freeways.
+ */
 @Serializable
-data class Road(val label: String? = null, val points: List<List<Double>>)
+data class Road(val label: String? = null, val points: List<List<Double>>, val kind: String = "freeway")
 
+/**
+ * Stable place types for the geographic map. [kind] drives which zoom level shows the label
+ * (airport/stadium/university/landmark early; hospital/museum mid; park/shopping deep).
+ */
 @Serializable
-data class Landmark(val name: String, val lat: Double, val lon: Double, val nearStation: String? = null)
+data class Landmark(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val nearStation: String? = null,
+    val kind: String = "landmark",
+)
