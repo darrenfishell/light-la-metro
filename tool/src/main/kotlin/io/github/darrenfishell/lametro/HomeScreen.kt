@@ -39,7 +39,6 @@ import io.github.darrenfishell.lametro.data.buildStationView
 import io.github.darrenfishell.lametro.ui.AlertsContent
 import io.github.darrenfishell.lametro.ui.LandingContent
 import io.github.darrenfishell.lametro.ui.NearbyStation
-import io.github.darrenfishell.lametro.ui.rememberAntennaPainter
 import io.github.darrenfishell.lametro.ui.MetroMap
 import io.github.darrenfishell.lametro.ui.StationContent
 
@@ -92,15 +91,13 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     Mode.Map -> MapMode(state)
                     Mode.Alerts -> AlertsMode(state)
                 }
+                // LightBottomBar allows at most three text items; Station is opened from Home, not a fourth tab.
                 LightBottomBar(
-                    items = buildList {
-                        add(LightBarButton.Text("HOME", enabled = state.mode != Mode.Home) { viewModel.setMode(Mode.Home) })
-                        if (state.stationId != null) {
-                            add(LightBarButton.Text("STATION", enabled = state.mode != Mode.Station) { viewModel.setMode(Mode.Station) })
-                        }
-                        add(LightBarButton.Text("MAP", enabled = state.mode != Mode.Map) { viewModel.setMode(Mode.Map) })
-                        add(LightBarButton.Text("ALERTS", enabled = state.mode != Mode.Alerts) { viewModel.setMode(Mode.Alerts) })
-                    },
+                    items = listOf(
+                        LightBarButton.Text("HOME", enabled = state.mode != Mode.Home) { viewModel.setMode(Mode.Home) },
+                        LightBarButton.Text("MAP", enabled = state.mode != Mode.Map) { viewModel.setMode(Mode.Map) },
+                        LightBarButton.Text("ALERTS", enabled = state.mode != Mode.Alerts) { viewModel.setMode(Mode.Alerts) },
+                    ),
                 )
             }
         }
@@ -116,14 +113,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     @Composable
     private fun androidx.compose.foundation.layout.ColumnScope.HomeMode(state: HomeUiState, onAntenna: () -> Unit) {
         val index = state.index
-        LightTopBar(
-            leftButton = LightBarButton.Icon(
-                painter = rememberAntennaPainter(state.locationOn),
-                onClick = onAntenna,
-                contentDescription = if (state.locationOn) "Location on" else "Location off",
-            ),
-            center = LightTopBarCenter.Text("LA Metro"),
-        )
+        LightTopBar(center = LightTopBarCenter.Text("LA Metro"))
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 state.loadError != null -> Centered(state.loadError)
@@ -135,6 +125,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     nearby = state.nearest?.let { n -> index.station(n.stationId)?.let { NearbyStation(it, n.meters) } },
                     allLines = state.allLines,
                     lastViewed = state.stationId?.let { index.station(it) },
+                    onAntenna = onAntenna,
                     onLine = { line ->
                         navigateTo({ LineStationsScreen(it, index, line, state.myLocation) }) { id -> viewModel.selectStation(id) }
                     },

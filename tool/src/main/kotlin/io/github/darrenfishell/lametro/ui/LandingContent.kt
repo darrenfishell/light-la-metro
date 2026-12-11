@@ -6,14 +6,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thelightphone.sdk.ui.LightIcon
@@ -33,9 +38,9 @@ import io.github.darrenfishell.lametro.data.formatDistance
 data class NearbyStation(val station: Station, val meters: Double)
 
 /**
- * The landing page: every line as a tappable icon down the left, and a map button on the right. With
- * location on, the icons narrow to the lines serving the nearest station, which is suggested as a
- * starting point. Nothing here opens a station until the user chooses one.
+ * The landing page: every line as a tappable icon down the left (antenna above them), and a map
+ * button on the right. Location stays off until the antenna is tapped; with a fix, Home suggests
+ * the nearest station and narrows the icons to the lines that stop there.
  */
 @Composable
 fun LandingContent(
@@ -45,16 +50,24 @@ fun LandingContent(
     nearby: NearbyStation?,
     allLines: Boolean,
     lastViewed: Station?,
+    onAntenna: () -> Unit,
     onLine: (Line) -> Unit,
     onStation: (Station) -> Unit,
     onMap: () -> Unit,
     onAllLines: (Boolean) -> Unit,
 ) {
     val narrowed = nearby != null && !allLines
-    val lines = if (narrowed) index.lines.filter { it.id in nearby!!.station.lines } else index.lines
+    val lines = (if (narrowed) index.lines.filter { it.id in nearby!!.station.lines } else index.lines)
+        .sortedBy { it.isBusway }
 
     Row(Modifier.fillMaxSize().padding(horizontal = 1f.gridUnitsAsDp())) {
-        LineColumn(lines, onLine, Modifier.fillMaxHeight().width(3.5f.gridUnitsAsDp()))
+        LineColumn(
+            lines = lines,
+            locationOn = locationOn,
+            onAntenna = onAntenna,
+            onLine = onLine,
+            modifier = Modifier.fillMaxHeight().width(3.5f.gridUnitsAsDp()),
+        )
         LightScrollView(Modifier.weight(1f).padding(start = 1f.gridUnitsAsDp())) {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
                 Suggestion(locationOn, locating, nearby, onStation)
@@ -69,15 +82,34 @@ fun LandingContent(
 }
 
 @Composable
-private fun LineColumn(lines: List<Line>, onLine: (Line) -> Unit, modifier: Modifier) {
-    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-        val gap = 10.dp
-        val count = lines.size.coerceAtLeast(1)
-        // Grow the icons to fill the column, within a size that still reads as a tap target.
-        val size = ((maxHeight - gap * (count - 1)) / count).coerceIn(30.dp, 52.dp)
-        Column(verticalArrangement = Arrangement.spacedBy(gap), horizontalAlignment = Alignment.CenterHorizontally) {
-            lines.forEach { line ->
-                LineBullet(line.id, size, Modifier.lightClickable(onClickLabel = line.name) { onLine(line) })
+private fun LineColumn(
+    lines: List<Line>,
+    locationOn: Boolean,
+    onAntenna: () -> Unit,
+    onLine: (Line) -> Unit,
+    modifier: Modifier,
+) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Image(
+            painter = rememberAntennaPainter(locationOn),
+            contentDescription = if (locationOn) "Location on" else "Location off",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(2.2f.gridUnitsAsDp())
+                .lightClickable(onClickLabel = if (locationOn) "Turn location off" else "Turn location on", onClick = onAntenna),
+        )
+        Spacer(Modifier.height(10.dp))
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            val gap = 10.dp
+            val count = lines.size.coerceAtLeast(1)
+            val size = ((maxHeight - gap * (count - 1)) / count).coerceIn(28.dp, 48.dp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(gap),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                lines.forEach { line ->
+                    LineBullet(line.id, size, Modifier.lightClickable(onClickLabel = line.name) { onLine(line) })
+                }
             }
         }
     }
@@ -96,7 +128,7 @@ private fun Suggestion(locationOn: Boolean, locating: Boolean, nearby: NearbySta
         locationOn -> LightText("Couldn't get your location. Pick a line to start.", LightTextVariant.Detail, lighten = true)
         else -> Column {
             LightText("Pick a line to start.", LightTextVariant.Detail)
-            LightText("Turn on the antenna above to see the lines near you.", LightTextVariant.Superfine, lighten = true)
+            LightText("Turn on the antenna to see the lines near you.", LightTextVariant.Superfine, lighten = true)
         }
     }
 }

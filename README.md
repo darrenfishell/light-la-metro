@@ -2,8 +2,8 @@
 
 A Light Phone III tool for riding LA Metro rail and the G and J busways. It is built on the [Light SDK](https://github.com/lightphone/light-sdk); the tool lives in [`tool/`](tool) and everything else in this repository is the upstream SDK.
 
-- **Home**: pick a line (letter icons down the left) or open the map. Location is off until you tap the antenna in the top bar; with a fix, Home suggests the nearest station and narrows the icons to the lines that stop there.
-- **Line**: stations top to bottom with compass captions (north/south or east/west). The A Line turns at Union — east/west above, north/south below.
+- **Home**: pick a line (letter icons down the left, antenna above them) or open the map. Location stays off until you tap the antenna; with a fix, Home suggests the nearest station and narrows the icons to the lines that stop there.
+- **Line**: stations top to bottom with compass captions (north/south or east/west). Flip the list with the reverse icon in the top bar. With location on, the nearest stop on that line is marked. The A Line turns at Union — east/west above, north/south below.
 - **Station**: platforms listed by level, each track shows where it goes ("toward Pico"), and the next trains show live minutes when Metro reports them, or scheduled times otherwise. Transfers say whether to go up or down.
 - **Map**: a schematic diagram of the system, or a geographic map with coastline, freeways and landmarks. Pinch or double-tap to zoom; tap a station to open it.
 - **Service**: trains running, canceled trips and skipped stops per rail line, from Metro's live feed, plus how current the bundled schedule is.

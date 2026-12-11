@@ -46,4 +46,16 @@ class LineLayoutTest {
             }
         }
     }
+
+    @Test
+    fun flippedALinePutsLongBeachOnTop() {
+        val layout = index.lineLayout("A").flipped()
+        assertEquals("Downtown Long Beach", layout.stations.first().name)
+        assertEquals("Pomona North", layout.stations.last().name)
+        assertEquals(Compass.South, layout.sections[0].top)
+        assertEquals(Compass.North, layout.sections[0].bottom)
+        assertEquals("Union", layout.stations[layout.pivotIndex(0)!!].name)
+        assertEquals(Compass.West, layout.sections[1].top)
+        assertEquals(Compass.East, layout.sections[1].bottom)
+    }
 }

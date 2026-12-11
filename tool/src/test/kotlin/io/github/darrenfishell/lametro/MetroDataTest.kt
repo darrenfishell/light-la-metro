@@ -134,4 +134,13 @@ class MetroDataTest {
     fun ignoresErrorFrames() {
         assertEquals(null, parseTripMessage("Error: upstream timeout"))
     }
+
+    @Test
+    fun buswayPlatformsComeLastOnStationPage() {
+        val view = buildStationView(index, station("7th Street / Metro Center"), snapshot = null, now = Instant.parse("2026-12-10T20:00:00Z"))
+        assertEquals(listOf("A", "E"), view.platforms[0].lines)
+        assertEquals(listOf("B", "D"), view.platforms[1].lines)
+        assertEquals(listOf("J"), view.platforms.last().lines)
+        assertTrue(view.platforms.dropLast(1).none { it.lines.any { line -> line in setOf("G", "J") } })
+    }
 }

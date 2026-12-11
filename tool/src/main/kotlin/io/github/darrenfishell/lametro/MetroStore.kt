@@ -29,19 +29,19 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
     private val savedKey = stringSetPreferencesKey("saved_stations")
     private val lastKey = stringPreferencesKey("last_station")
     private val mapStyleKey = stringPreferencesKey("map_style")
-    private val locationOffKey = booleanPreferencesKey("location_off")
+    private val locationOnKey = booleanPreferencesKey("location_on")
 
-    data class Snapshot(val saved: Set<String>, val lastStation: String?, val mapStyle: String?, val locationOff: Boolean)
+    data class Snapshot(val saved: Set<String>, val lastStation: String?, val mapStyle: String?, val locationOn: Boolean)
 
     suspend fun read(): Snapshot {
         val prefs = dataStore.data.first()
-        return Snapshot(prefs[savedKey].orEmpty(), prefs[lastKey], prefs[mapStyleKey], prefs[locationOffKey] == true)
+        // Antenna is opt-in: unset means off, so a granted permission alone does not turn locating on.
+        return Snapshot(prefs[savedKey].orEmpty(), prefs[lastKey], prefs[mapStyleKey], prefs[locationOnKey] == true)
     }
 
     suspend fun setSaved(ids: Set<String>) = dataStore.edit { it[savedKey] = ids }
     suspend fun setLastStation(id: String) = dataStore.edit { it[lastKey] = id }
     suspend fun setMapStyle(style: String) = dataStore.edit { it[mapStyleKey] = style }
 
-    /** True once the user has switched the antenna off, so a granted permission alone does not turn it back on. */
-    suspend fun setLocationOff(off: Boolean) = dataStore.edit { it[locationOffKey] = off }
+    suspend fun setLocationOn(on: Boolean) = dataStore.edit { it[locationOnKey] = on }
 }

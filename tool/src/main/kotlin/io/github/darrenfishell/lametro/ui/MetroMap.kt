@@ -119,11 +119,36 @@ fun MetroMap(
     var scale by remember(style) { mutableFloatStateOf(0f) }
     var center by remember(style) { mutableStateOf(Offset.Zero) }
 
+    // Slightly padded so terminus bullets just outside the station hull stay reachable.
+    val contentBounds = remember(model) {
+        val b = model.bounds
+        val pad = maxOf(b.width, b.height) * 0.1f
+        Rect(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad)
+    }
+
+    fun fitScaleFor(size: Size): Float =
+        min(size.width / contentBounds.width, size.height / contentBounds.height)
+
+    fun clampCenter(c: Offset, s: Float, size: Size): Offset {
+        val halfW = size.width / (2f * s)
+        val halfH = size.height / (2f * s)
+        val x = if (contentBounds.width <= size.width / s) {
+            contentBounds.center.x
+        } else {
+            c.x.coerceIn(contentBounds.left + halfW, contentBounds.right - halfW)
+        }
+        val y = if (contentBounds.height <= size.height / s) {
+            contentBounds.center.y
+        } else {
+            c.y.coerceIn(contentBounds.top + halfH, contentBounds.bottom - halfH)
+        }
+        return Offset(x, y)
+    }
+
     fun fit(size: Size) {
         if (size.width <= 0f) return
-        val b = model.bounds
-        scale = min(size.width / b.width, size.height / b.height) * 0.86f
-        center = b.center
+        scale = fitScaleFor(size)
+        center = clampCenter(contentBounds.center, scale, size)
     }
 
     LaunchedEffect(recenterSignal, canvasSize, style) {
@@ -137,24 +162,28 @@ fun MetroMap(
         modifier
             .clipToBounds()
             .onSizeChanged { canvasSize = Size(it.width.toFloat(), it.height.toFloat()) }
-            .pointerInput(style) {
+            .pointerInput(style, contentBounds) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     if (scale == 0f) return@detectTransformGestures
-                    val fitScale = min(size.width / model.bounds.width, size.height / model.bounds.height) * 0.86f
-                    val newScale = (scale * zoom).coerceIn(fitScale * 0.6f, fitScale * 14f)
-                    val half = Offset(size.width / 2f, size.height / 2f)
+                    val view = Size(size.width.toFloat(), size.height.toFloat())
+                    val fitScale = fitScaleFor(view)
+                    val newScale = (scale * zoom).coerceIn(fitScale, fitScale * 14f)
+                    val half = Offset(view.width / 2f, view.height / 2f)
                     val worldAtCentroid = center + (centroid - half) / scale
-                    center = worldAtCentroid - (centroid - half) / newScale - pan / newScale
+                    center = clampCenter(worldAtCentroid - (centroid - half) / newScale - pan / newScale, newScale, view)
                     scale = newScale
                 }
             }
-            .pointerInput(style) {
+            .pointerInput(style, contentBounds) {
                 detectTapGestures(
                     onDoubleTap = { pos ->
-                        val half = Offset(size.width / 2f, size.height / 2f)
+                        val view = Size(size.width.toFloat(), size.height.toFloat())
+                        val fitScale = fitScaleFor(view)
+                        val half = Offset(view.width / 2f, view.height / 2f)
                         val world = center + (pos - half) / scale
-                        scale *= 2f
-                        center = world - (pos - half) / scale
+                        val newScale = (scale * 2f).coerceIn(fitScale, fitScale * 14f)
+                        scale = newScale
+                        center = clampCenter(world - (pos - half) / newScale, newScale, view)
                     },
                     onTap = { pos ->
                         val hitRadius = 28.dp.toPx()
@@ -201,7 +230,7 @@ fun MetroMap(
 
         drawTerminusBullets(model, style, ::toScreen, ink, paper, measurer, placed)
 
-        val zoomedIn = scale / (min(size.width / model.bounds.width, size.height / model.bounds.height) * 0.86f)
+        val zoomedIn = scale / fitScaleFor(Size(size.width, size.height))
         val ordered = model.stations.sortedWith(
             compareByDescending<Station> { it.id == selectedId }
                 .thenByDescending { it.lines.size }

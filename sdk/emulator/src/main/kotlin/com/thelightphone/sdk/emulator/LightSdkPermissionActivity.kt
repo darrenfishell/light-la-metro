@@ -105,6 +105,17 @@ class LightSdkPermissionActivity : ComponentActivity() {
     }
 }
 
+/** Plain-language label and short reason for a runtime permission Android name. */
+private fun describePermission(permission: String): Pair<String, String> = when (permission) {
+    android.Manifest.permission.ACCESS_FINE_LOCATION,
+    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+    -> "Your location" to "So it can suggest the station nearest to you. Your location stays on the phone."
+    android.Manifest.permission.CAMERA -> "The camera" to "So it can take a photo when you ask it to."
+    android.Manifest.permission.RECORD_AUDIO -> "The microphone" to "So it can record audio when you ask it to."
+    android.Manifest.permission.READ_CONTACTS -> "Your contacts" to "So it can look up people when you ask it to."
+    else -> "A phone feature" to "The tool needs this to work as designed."
+}
+
 @Composable
 private fun RequestPermission(
     toolName: String,
@@ -112,31 +123,42 @@ private fun RequestPermission(
     onDenied: () -> Unit,
     onGranted: () -> Unit,
 ) {
+    val (title, reason) = describePermission(permission)
+    val icon = when (permission) {
+        android.Manifest.permission.ACCESS_FINE_LOCATION,
+        android.Manifest.permission.ACCESS_COARSE_LOCATION,
+        -> LightIcons.CROSSHAIR
+        android.Manifest.permission.CAMERA -> LightIcons.CAMERA
+        android.Manifest.permission.RECORD_AUDIO -> LightIcons.MICROPHONE
+        android.Manifest.permission.READ_CONTACTS -> LightIcons.CONTACTS
+        else -> LightIcons.SETTINGS
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxSize()
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .padding(horizontal = 2f.gridUnitsAsDp()),
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                LightText("The tool:", LightTextVariant.Paragraph)
-                Spacer(Modifier.height(1f.gridUnitsAsDp()))
-                LightText(toolName, LightTextVariant.Heading)
-                Spacer(Modifier.height(1.5f.gridUnitsAsDp()))
-                LightText("is requesting permission to use:", LightTextVariant.Paragraph)
-                Spacer(Modifier.height(0.5f.gridUnitsAsDp()))
-                LightText(permission, LightTextVariant.Subheading)
-            }
+            LightIcon(icon, size = 3.2f, contentDescription = null)
+            Spacer(Modifier.height(1.2f.gridUnitsAsDp()))
+            LightText(toolName, LightTextVariant.Heading)
+            Spacer(Modifier.height(0.6f.gridUnitsAsDp()))
+            LightText("wants to use", LightTextVariant.Detail, lighten = true)
+            Spacer(Modifier.height(0.4f.gridUnitsAsDp()))
+            LightText(title, LightTextVariant.Subheading)
+            Spacer(Modifier.height(1f.gridUnitsAsDp()))
+            LightText(reason, LightTextVariant.Detail, lighten = true)
         }
         LightBottomBar(
             listOf(
                 LightBarButton.Text("DENY") { onDenied() },
-                LightBarButton.Text("ACCEPT") { onGranted() },
+                LightBarButton.Text("ALLOW") { onGranted() },
             )
         )
     }
@@ -147,7 +169,7 @@ private fun RequestPermission(
 fun RequestPermissionPreview() {
     LightTheme(colors = LightThemeColors.Dark) {
         Surface {
-            RequestPermission("Example Tool", "com.android.CAMERA", onDenied = {}) { }
+            RequestPermission("LA Metro", android.Manifest.permission.ACCESS_FINE_LOCATION, onDenied = {}) { }
         }
     }
 }

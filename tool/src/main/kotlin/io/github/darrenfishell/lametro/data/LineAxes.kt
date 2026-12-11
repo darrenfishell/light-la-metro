@@ -16,6 +16,19 @@ data class LineLayout(val stations: List<Station>, val sections: List<AxisSectio
         val name = sections[i].endsAt ?: return null
         return stations.indexOfFirst { it.name == name }.takeIf { it >= 0 }
     }
+
+    /** Same line read the other way: stations reversed, compass captions swapped. */
+    fun flipped(): LineLayout {
+        val pivots = sections.mapNotNull { it.endsAt }.asReversed()
+        val newSections = sections.asReversed().mapIndexed { i, section ->
+            AxisSection(
+                top = section.bottom,
+                bottom = section.top,
+                endsAt = if (i == sections.lastIndex) null else pivots.getOrNull(i),
+            )
+        }
+        return LineLayout(stations.reversed(), newSections)
+    }
 }
 
 /**

@@ -70,7 +70,8 @@ class HomeViewModel(
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     private var permissionGranted = false
-    private var locationOff = false
+    /** User's antenna choice; defaults off until they turn it on. */
+    private var locationWanted = false
     private var prefsLoaded = false
     private var locateJob: Job? = null
     private var tickJob: Job? = null
@@ -92,7 +93,7 @@ class HomeViewModel(
                     stationReason = if (saved.lastStation != null) "Last viewed" else it.stationReason,
                 )
             }
-            locationOff = saved.locationOff
+            locationWanted = saved.locationOn
             prefsLoaded = true
             syncLocation()
         }
@@ -124,15 +125,15 @@ class HomeViewModel(
 
     /** The antenna button. Turning it on is a no-op until the permission has been granted. */
     fun setLocationWanted(wanted: Boolean) {
-        locationOff = !wanted
-        viewModelScope.launch { prefs.setLocationOff(locationOff) }
+        locationWanted = wanted
+        viewModelScope.launch { prefs.setLocationOn(wanted) }
         syncLocation()
     }
 
     /** Makes the antenna state and the cached fix agree with permission and the user's choice. */
     private fun syncLocation() {
         if (!prefsLoaded) return
-        val wanted = permissionGranted && !locationOff
+        val wanted = permissionGranted && locationWanted
         if (!wanted) {
             locateJob?.cancel()
             locateJob = null

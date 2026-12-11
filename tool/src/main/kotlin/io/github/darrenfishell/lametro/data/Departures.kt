@@ -41,29 +41,32 @@ private const val LATE_GRACE_SECONDS = 30
 fun buildStationView(index: MetroIndex, station: Station, snapshot: TripSnapshot?, now: Instant): StationView {
     val multiPlatform = station.platforms.size > 1
     var anyLive = false
-    val platforms = station.platforms.map { platform ->
-        val tracks = platform.tracks.map { track ->
-            val nextNames = track.services.map { index.stationName(it.next) }.distinct()
-            val rows = track.services.flatMap { service ->
-                val live = liveRows(index, service, snapshot, now)
-                if (live.isNotEmpty()) anyLive = true
-                live.ifEmpty { scheduledRows(index, service, now) }
-                    .map { if (track.split) it.copy(via = index.stationName(service.next)) else it }
-            }.sortedBy { it.epochSeconds }
-            TrackView(
-                title = "toward " + nextNames.joinToString(" or "),
-                split = track.split,
-                lines = track.services.map { it.line }.distinct(),
-                rows = rows.take(maxOf(4, track.services.size * 2)),
+    // Rail platforms keep their Upper/Lower order; busway platforms sink to the bottom.
+    val platforms = station.platforms
+        .sortedBy { if (it.mode == "busway") 1 else 0 }
+        .map { platform ->
+            val tracks = platform.tracks.map { track ->
+                val nextNames = track.services.map { index.stationName(it.next) }.distinct()
+                val rows = track.services.flatMap { service ->
+                    val live = liveRows(index, service, snapshot, now)
+                    if (live.isNotEmpty()) anyLive = true
+                    live.ifEmpty { scheduledRows(index, service, now) }
+                        .map { if (track.split) it.copy(via = index.stationName(service.next)) else it }
+                }.sortedBy { it.epochSeconds }
+                TrackView(
+                    title = "toward " + nextNames.joinToString(" or "),
+                    split = track.split,
+                    lines = track.services.map { it.line }.distinct(),
+                    rows = rows.take(maxOf(4, track.services.size * 2)),
+                )
+            }
+            PlatformView(
+                title = if (multiPlatform) platform.label ?: (platform.lines.joinToString(" ") + " platform") else null,
+                lines = platform.lines,
+                tracks = tracks,
+                transfers = index.transfersFrom(station, platform),
             )
         }
-        PlatformView(
-            title = if (multiPlatform) platform.label ?: (platform.lines.joinToString(" ") + " platform") else null,
-            lines = platform.lines,
-            tracks = tracks,
-            transfers = index.transfersFrom(station, platform),
-        )
-    }
     return StationView(station, platforms, anyLive)
 }
 
