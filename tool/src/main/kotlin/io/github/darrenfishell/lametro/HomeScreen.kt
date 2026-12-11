@@ -117,8 +117,9 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 line1 = station?.name ?: "LA Metro",
                 line2 = when {
                     station == null && state.locating -> "Finding nearest station…"
+                    station == null -> "Tap to choose a station"
                     state.stationReason.isNotEmpty() -> state.stationReason
-                    else -> "Tap to choose a station"
+                    else -> station.lines.joinToString(" · ") { "$it Line" }
                 },
                 onClick = { openPicker(state) },
             ),
