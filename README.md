@@ -1,3 +1,72 @@
+# LA Metro for the Light Phone III
+
+A Light Phone III tool for riding LA Metro rail and the G and J busways. It is built on the [Light SDK](https://github.com/lightphone/light-sdk); the tool lives in [`tool/`](tool) and everything else in this repository is the upstream SDK.
+
+- **Station**: opens at the station nearest to you. Each platform is listed top to bottom by level, each track shows where it goes ("toward Pico"), and the next trains show live minutes when Metro reports them, or scheduled times otherwise. Transfers say whether to go up or down.
+- **Map**: a schematic diagram of the system, or a geographic map with coastline, freeways and landmarks. Pinch or double-tap to zoom; tap a station to open it.
+- **Service**: trains running, canceled trips and skipped stops per rail line, from Metro's live feed, plus how current the bundled schedule is.
+
+| Station | Split track | Map | Geographic | Service |
+| --- | --- | --- | --- | --- |
+| ![](docs/screens/station-7th-metro-center.png) | ![](docs/screens/station-pico-split.png) | ![](docs/screens/map-diagram-zoomed.png) | ![](docs/screens/map-geographic.png) | ![](docs/screens/service.png) |
+
+Stations, schedules and map geometry are bundled in `tool/src/main/assets/metro.json`, so the tool works without a connection. Live data comes from `api.metro.net`: one short read of the rail trip-updates WebSocket when you open a station or tap refresh, never in the background. Your location never leaves the phone.
+
+## Run it in the LightOS emulator
+
+You need JDK 17, the Android command-line tools, and an AVD set up as a Light Phone III with the LightOS emulator installed as a system app ([setup guide](docs/system_app)).
+
+```sh
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home   # any JDK 17
+
+# start the emulator, then build and install the tool
+./gradlew :tool:installDebug -DlightSdk.allowAltServerPackage=true
+adb shell am start -n io.github.darrenfishell.lametro/com.thelightphone.sdk.LightActivity
+```
+
+Give the emulator a location so "nearest station" has something to work with (this one is 7th Street / Metro Center):
+
+```sh
+adb forward tcp:8090 tcp:8090
+curl -X POST "http://localhost:8090/location/default?latitude=34.0486&longitude=-118.2587"
+# while the tool is asking for a fix (the first few seconds after launch), a live fix also works:
+curl -X POST "http://localhost:8090/location/current?latitude=34.0486&longitude=-118.2587&accuracy=10"
+```
+
+Accept the location prompt on first launch. Without a location the tool falls back to your default location, then to the last station you viewed.
+
+`tool/lighttool.toml` currently points `serverPackage` at the emulator (`com.thelightphone.sdk.emulator`), which is why the build needs `-DlightSdk.allowAltServerPackage=true`. **Switch it back to `com.lightos` before submitting to the Tool Library.**
+
+## Checks
+
+```sh
+./gradlew :tool:check -DlightSdk.allowAltServerPackage=true   # lint, SDK source rules, unit tests
+```
+
+The unit tests cover station layouts (single line, shared trunk, split, crossing with transfers), the schedule clock, and live parsing against recorded Metro messages in `tool/src/test/resources`.
+
+## Refreshing the Metro data
+
+```sh
+python3 scripts/metro_data/build.py            # uses cached downloads in scripts/metro_data/.cache
+python3 scripts/metro_data/build.py --refresh  # re-downloads Metro GTFS and Natural Earth
+```
+
+The script needs only the Python 3 standard library. It reads Metro's [rail](https://gitlab.com/LACMTA/gtfs_rail) and [bus](https://gitlab.com/LACMTA/gtfs_bus) GTFS feeds and [Natural Earth](https://www.naturalearthdata.com/) coastline and roads, plus two hand-maintained files:
+
+- `scripts/metro_data/levels.json`: which level each platform is on at transfer stations, used for the up/down hints. These are marked unverified until checked against Metro's station maps.
+- `scripts/metro_data/schematic.json`: anchor positions for the diagram.
+
+The bus GTFS feed has an end date (shown on the Service screen), so the busway schedule needs a rebuild and new release when Metro publishes a new feed.
+
+## Known limits
+
+- No live bus arrivals yet; the G and J busways show scheduled times.
+- Metro's `canceled_service_summary` endpoint has been frozen since October 2022, so the tool only shows it if it becomes current again. Canceled trips come from the live rail feed instead.
+- Transfer levels are hand-entered and unverified.
+
+---
+
 # light-sdk
 or: a tool for building Tools
 

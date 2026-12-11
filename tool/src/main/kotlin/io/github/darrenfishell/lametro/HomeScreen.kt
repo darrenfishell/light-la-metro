@@ -1,57 +1,202 @@
 package io.github.darrenfishell.lametro
 
+import android.Manifest
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
-import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.checkPermission
+import com.thelightphone.sdk.rememberPermissionRequestLauncher
+import com.thelightphone.sdk.shared.LightServiceMethod
+import com.thelightphone.sdk.shared.asKotlinResult
+import com.thelightphone.sdk.ui.LightBarButton
+import com.thelightphone.sdk.ui.LightBottomBar
+import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
-
-class HomeScreenViewModel : LightViewModel<Unit>()
+import com.thelightphone.sdk.ui.LightTopBar
+import com.thelightphone.sdk.ui.LightTopBarCenter
+import com.thelightphone.sdk.ui.gridUnitsAsDp
+import io.github.darrenfishell.lametro.data.buildStationView
+import io.github.darrenfishell.lametro.ui.AlertsContent
+import io.github.darrenfishell.lametro.ui.MetroMap
+import io.github.darrenfishell.lametro.ui.StationContent
 
 @InitialScreen
 class HomeScreen(sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, HomeScreenViewModel>(sealedActivity) {
+    LightScreen<Unit, HomeViewModel>(sealedActivity) {
 
-    override val viewModelClass: Class<HomeScreenViewModel>
-        get() = HomeScreenViewModel::class.java
+    private var resumeCount by mutableIntStateOf(0)
+    private var askedForLocation = false
 
-    override fun createViewModel(): HomeScreenViewModel = HomeScreenViewModel()
+    override val viewModelClass: Class<HomeViewModel>
+        get() = HomeViewModel::class.java
+
+    override fun createViewModel(): HomeViewModel =
+        HomeViewModel(lightContext::readAsset, MetroPrefs(lightContext.dataStore))
+
+    override fun willShow() {
+        resumeCount++
+    }
 
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val state by viewModel.state.collectAsState()
+        val permissionLauncher = rememberPermissionRequestLauncher(Manifest.permission.ACCESS_FINE_LOCATION)
+
+        LaunchedEffect(resumeCount) {
+            val granted = checkPermission(Manifest.permission.ACCESS_FINE_LOCATION).asKotlinResult
+                .map { it.permissionResult == LightServiceMethod.GetPermission.Result.Granted }
+                .getOrDefault(false)
+            if (!granted && !askedForLocation && permissionLauncher != null) {
+                askedForLocation = true
+                permissionLauncher.launch()
+                return@LaunchedEffect
+            }
+            viewModel.locate(granted)
+        }
 
         LightTheme(colors = themeColors) {
             Column(
-                modifier = Modifier
+                Modifier
                     .fillMaxSize()
-                    .background(LightThemeTokens.colors.background)
-                    .padding(32.dp),
+                    .background(LightThemeTokens.colors.background),
             ) {
-                LightText(
-                    text = "LA Metro",
-                    variant = LightTextVariant.Heading,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-                LightText(
-                    text = "No saved stops yet.",
-                    variant = LightTextVariant.Copy,
-                    lighten = true,
+                when (state.mode) {
+                    Mode.Station -> StationMode(state)
+                    Mode.Map -> MapMode(state)
+                    Mode.Alerts -> AlertsMode(state)
+                }
+                LightBottomBar(
+                    items = listOf(
+                        LightBarButton.Text("STATION", enabled = state.mode != Mode.Station) { viewModel.setMode(Mode.Station) },
+                        LightBarButton.Text("MAP", enabled = state.mode != Mode.Map) { viewModel.setMode(Mode.Map) },
+                        LightBarButton.Text("ALERTS", enabled = state.mode != Mode.Alerts) { viewModel.setMode(Mode.Alerts) },
+                    ),
                 )
             }
         }
+    }
+
+    private fun openPicker(state: HomeUiState) {
+        val index = state.index ?: return
+        navigateTo({ StationPickerScreen(it, index, state.myLocation, state.saved) }) { id ->
+            viewModel.selectStation(id)
+        }
+    }
+
+    @Composable
+    private fun androidx.compose.foundation.layout.ColumnScope.StationMode(state: HomeUiState) {
+        val index = state.index
+        val station = state.stationId?.let { index?.station(it) }
+        val saved = station != null && station.id in state.saved
+        LightTopBar(
+            leftButton = station?.let {
+                LightBarButton.LightIcon(if (saved) LightIcons.STAR else LightIcons.STAR_OUTLINE, onClick = viewModel::toggleSaved)
+            },
+            center = LightTopBarCenter.TwoLineDetail(
+                line1 = station?.name ?: "LA Metro",
+                line2 = when {
+                    station == null && state.locating -> "Finding nearest station…"
+                    state.stationReason.isNotEmpty() -> state.stationReason
+                    else -> "Tap to choose a station"
+                },
+                onClick = { openPicker(state) },
+            ),
+            rightButton = station?.let { LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshLive) },
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                state.loadError != null -> Centered(state.loadError)
+                index == null || station == null -> Centered("Finding nearest station…")
+                else -> {
+                    val view = remember(station, state.snapshot, state.now) {
+                        buildStationView(index, station, state.snapshot, state.now)
+                    }
+                    androidx.compose.runtime.key(station.id) {
+                        StationContent(view, state.now, state.liveState, state.snapshot?.fetchedAt)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun androidx.compose.foundation.layout.ColumnScope.MapMode(state: HomeUiState) {
+        var recenter by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+        LightTopBar(
+            leftButton = LightBarButton.LightIcon(LightIcons.LIST, onClick = { openPicker(state) }),
+            center = LightTopBarCenter.TwoLineDetail(
+                line1 = if (state.mapStyle == MapStyle.Diagram) "Diagram" else "Geographic",
+                line2 = "Tap to switch view",
+                onClick = viewModel::toggleMapStyle,
+            ),
+            rightButton = LightBarButton.LightIcon(LightIcons.CROSSHAIR, onClick = { recenter++ }),
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val index = state.index
+            if (index == null) {
+                Centered("Loading map…")
+            } else {
+                MetroMap(
+                    index = index,
+                    style = state.mapStyle,
+                    selectedId = state.stationId,
+                    myLocation = state.myLocation,
+                    recenterSignal = recenter,
+                    onStationTap = { viewModel.selectStation(it, "From the map") },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun androidx.compose.foundation.layout.ColumnScope.AlertsMode(state: HomeUiState) {
+        LightTopBar(
+            center = LightTopBarCenter.Text("Service"),
+            rightButton = LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshService),
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val index = state.index
+            if (index == null) {
+                Centered("Loading…")
+            } else {
+                AlertsContent(
+                    index = index,
+                    snapshot = state.snapshot,
+                    liveState = state.liveState,
+                    summary = state.canceled,
+                    now = state.now,
+                    onAbout = { navigateTo(::AboutScreen) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Centered(text: String) {
+    Box(Modifier.fillMaxSize().padding(2f.gridUnitsAsDp()), contentAlignment = Alignment.Center) {
+        LightText(text, LightTextVariant.Detail, lighten = true)
     }
 }

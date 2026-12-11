@@ -1,0 +1,52 @@
+{
+  "7th Street / Metro Center": {
+    "verified": false,
+    "source": "general knowledge; check against metro.net station map",
+    "platforms": {
+      "A E": {"label": "Upper platform", "level": -1},
+      "B D": {"label": "Lower platform", "level": -2},
+      "J": {"label": "Street (bus stops)", "level": 0}
+    }
+  },
+  "Union": {
+    "verified": false,
+    "source": "general knowledge; check against metro.net station map",
+    "platforms": {
+      "A": {"label": "A Line platform (tracks level)", "level": 1},
+      "B D": {"label": "Subway platform", "level": -1},
+      "J": {"label": "Patsaouras Bus Plaza", "level": 0}
+    }
+  },
+  "Willowbrook - Rosa Parks": {
+    "verified": false,
+    "source": "general knowledge; check against metro.net station map",
+    "platforms": {
+      "A": {"label": "A Line platform (ground)", "level": 0},
+      "C": {"label": "C Line platform (elevated)", "level": 1}
+    }
+  },
+  "Expo / Crenshaw": {
+    "verified": false,
+    "source": "general knowledge; check against metro.net station map",
+    "platforms": {
+      "E": {"label": "E Line platform (street)", "level": 0},
+      "K": {"label": "K Line platform (underground)", "level": -1}
+    }
+  },
+  "North Hollywood": {
+    "verified": false,
+    "source": "general knowledge; check against metro.net station map",
+    "platforms": {
+      "B": {"label": "Subway platform", "level": -1},
+      "G": {"label": "G Line busway (street)", "level": 0}
+    }
+  },
+  "Harbor Freeway": {
+    "verified": false,
+    "source": "general knowledge; check against metro.net station map",
+    "platforms": {
+      "C": {"label": "C Line platform (freeway median)", "level": 1},
+      "J": {"label": "J Line busway (transitway)", "level": 0}
+    }
+  }
+}

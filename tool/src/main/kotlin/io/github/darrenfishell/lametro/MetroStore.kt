@@ -1,0 +1,42 @@
+package io.github.darrenfishell.lametro
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import io.github.darrenfishell.lametro.data.MetroIndex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** Process-wide holder for the bundled data, so every screen shares one parsed copy. */
+object MetroStore {
+    private val mutex = Mutex()
+    private var index: MetroIndex? = null
+
+    suspend fun index(readAsset: (String) -> ByteArray): MetroIndex = mutex.withLock {
+        index ?: withContext(Dispatchers.Default) { MetroIndex.parse(readAsset("metro.json")) }.also { index = it }
+    }
+
+    fun loaded(): MetroIndex? = index
+}
+
+class MetroPrefs(private val dataStore: DataStore<Preferences>) {
+    private val savedKey = stringSetPreferencesKey("saved_stations")
+    private val lastKey = stringPreferencesKey("last_station")
+    private val mapStyleKey = stringPreferencesKey("map_style")
+
+    data class Snapshot(val saved: Set<String>, val lastStation: String?, val mapStyle: String?)
+
+    suspend fun read(): Snapshot {
+        val prefs = dataStore.data.first()
+        return Snapshot(prefs[savedKey].orEmpty(), prefs[lastKey], prefs[mapStyleKey])
+    }
+
+    suspend fun setSaved(ids: Set<String>) = dataStore.edit { it[savedKey] = ids }
+    suspend fun setLastStation(id: String) = dataStore.edit { it[lastKey] = id }
+    suspend fun setMapStyle(style: String) = dataStore.edit { it[mapStyleKey] = style }
+}
