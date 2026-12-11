@@ -118,7 +118,9 @@ private fun LineColumn(
 @Composable
 private fun Suggestion(locationOn: Boolean, locating: Boolean, nearby: NearbyStation?, onStation: (Station) -> Unit) {
     when {
-        nearby != null -> Column(Modifier.fillMaxWidth().lightClickable { onStation(nearby.station) }) {
+        nearby != null -> Column(
+            Modifier.fillMaxWidth().lightClickable(onClickLabel = "Open ${nearby.station.name}") { onStation(nearby.station) },
+        ) {
             Label("NEAREST STATION")
             LightText(nearby.station.name, LightTextVariant.Detail, maxLines = 2, overflow = TextOverflow.Ellipsis)
             LightText(formatDistance(nearby.meters), LightTextVariant.Superfine, lighten = true)
@@ -144,14 +146,14 @@ private fun MapButton(onMap: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        LightIcon(LightIcons.MAP, size = 2f, contentDescription = null)
+        LightIcon(LightIcons.MAP, size = 2f, contentDescription = "Map")
         LightText("MAP", LightTextVariant.Detail)
     }
 }
 
 @Composable
 private fun LastViewed(station: Station, onStation: (Station) -> Unit) {
-    Column(Modifier.fillMaxWidth().lightClickable { onStation(station) }) {
+    Column(Modifier.fillMaxWidth().lightClickable(onClickLabel = "Open ${station.name}") { onStation(station) }) {
         Label("LAST VIEWED")
         LightText(station.name, LightTextVariant.Detail, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -159,7 +161,11 @@ private fun LastViewed(station: Station, onStation: (Station) -> Unit) {
 
 @Composable
 private fun LinkText(text: String, onClick: () -> Unit) {
-    LightText(text, LightTextVariant.Superfine, modifier = Modifier.lightClickable(onClick = onClick).padding(vertical = 6.dp))
+    LightText(
+        text,
+        LightTextVariant.Superfine,
+        modifier = Modifier.lightClickable(onClickLabel = text, onClick = onClick).padding(vertical = 6.dp),
+    )
 }
 
 @Composable

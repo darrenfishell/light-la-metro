@@ -96,11 +96,11 @@ fun AlertsContent(
 
         Spacer(Modifier.height(1f.gridUnitsAsDp()))
         Row(
-            Modifier.fillMaxWidth().lightClickable(onClick = onAbout).padding(vertical = 8.dp),
+            Modifier.fillMaxWidth().lightClickable(onClickLabel = "About, data and privacy", onClick = onAbout).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LightText("About, data & privacy", LightTextVariant.Detail, modifier = Modifier.weight(1f))
-            LightIcon(LightIcons.ARROW_RIGHT, size = 1.4f)
+            LightIcon(LightIcons.ARROW_RIGHT, size = 1.4f, contentDescription = null)
         }
         Spacer(Modifier.height(1f.gridUnitsAsDp()))
     }

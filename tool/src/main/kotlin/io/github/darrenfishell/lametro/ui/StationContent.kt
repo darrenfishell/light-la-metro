@@ -53,14 +53,17 @@ fun StationContent(view: StationView, now: Instant, liveState: FetchState, liveA
     }
 }
 
-private fun statusLine(view: StationView, liveState: FetchState, liveAt: Instant?): String {
+internal fun statusLine(view: StationView, liveState: FetchState, liveAt: Instant?): String {
     val buswayOnly = view.station.lines.all { it in BUSWAY_LINES }
     return when {
         buswayOnly -> "Busway · scheduled times (no live bus data yet)"
         liveState == FetchState.Loading && liveAt == null -> "Getting live arrivals…"
+        // A failed refresh must not keep claiming "Live" just because an older snapshot exists.
+        liveState == FetchState.Failed && liveAt != null ->
+            "Live update failed · times as of ${formatClock(liveAt.epochSecond)}"
+        liveState == FetchState.Failed -> "Live data unavailable · showing scheduled times"
         view.hasLive && liveAt != null -> "Live · as of ${formatClock(liveAt.epochSecond)}" +
             if (liveState == FetchState.Loading) " · updating…" else ""
-        liveState == FetchState.Failed -> "Live data unavailable · showing scheduled times"
         else -> "No live trains reported here · showing scheduled times"
     }
 }
@@ -132,14 +135,19 @@ private fun TransferRow(hint: TransferHint) {
             hint.levelStep > 0 -> LightIcons.UP
             else -> LightIcons.DOWN
         }
-        LightIcon(icon, size = 1.4f)
-        LightText("Transfer", LightTextVariant.Detail)
-        LineBullets(hint.lines, size = 16.dp)
         val where = when (hint.levelStep) {
             null -> hint.label ?: ""
             0 -> "same level" + (hint.label?.let { " · $it" } ?: "")
             else -> (if (hint.levelStep > 0) "up · " else "down · ") + (hint.label ?: "")
         }
+        val transferDesc = buildString {
+            append("Transfer to ")
+            append(hint.lines.joinToString(" and ") { "$it Line" })
+            if (where.isNotEmpty()) append(", $where")
+        }
+        LightIcon(icon, size = 1.4f, contentDescription = transferDesc)
+        LightText("Transfer", LightTextVariant.Detail)
+        LineBullets(hint.lines, size = 16.dp)
         LightText(where, LightTextVariant.Superfine, lighten = true, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

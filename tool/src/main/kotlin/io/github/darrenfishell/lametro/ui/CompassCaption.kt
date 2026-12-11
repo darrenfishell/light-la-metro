@@ -26,7 +26,7 @@ fun CompassCaption(compass: Compass, towardTop: Boolean, place: String, modifier
         LightIcon(
             icon = if (towardTop) LightIcons.UP else LightIcons.DOWN,
             size = 1.2f,
-            contentDescription = null,
+            contentDescription = "${compass.label} toward $place",
         )
         LightText("${compass.label} · $place", LightTextVariant.Superfine, lighten = true, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

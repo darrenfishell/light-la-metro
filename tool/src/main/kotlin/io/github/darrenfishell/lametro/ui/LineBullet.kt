@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -29,7 +31,13 @@ fun LineBullet(line: String, size: Dp = 22.dp, modifier: Modifier = Modifier) {
     } else {
         Modifier.background(colors.content, CircleShape)
     }
-    Box(modifier.size(size).then(shape), contentAlignment = Alignment.Center) {
+    Box(
+        modifier
+            .size(size)
+            .then(shape)
+            .semantics { contentDescription = "$line Line" },
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             text = line,
             color = if (busway) colors.content else colors.background,

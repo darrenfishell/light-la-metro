@@ -146,7 +146,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         val saved = station != null && station.id in state.saved
         LightTopBar(
             leftButton = station?.let {
-                LightBarButton.LightIcon(if (saved) LightIcons.STAR else LightIcons.STAR_OUTLINE, onClick = viewModel::toggleSaved)
+                LightBarButton.LightIcon(
+                    if (saved) LightIcons.STAR else LightIcons.STAR_OUTLINE,
+                    onClick = viewModel::toggleSaved,
+                    contentDescription = if (saved) "Remove saved station" else "Save station",
+                )
             },
             center = LightTopBarCenter.TwoLineDetail(
                 line1 = station?.name ?: "LA Metro",
@@ -157,7 +161,9 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 },
                 onClick = { openPicker(state) },
             ),
-            rightButton = station?.let { LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshLive) },
+            rightButton = station?.let {
+                LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshLive, contentDescription = "Refresh live arrivals")
+            },
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -179,13 +185,13 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     private fun androidx.compose.foundation.layout.ColumnScope.MapMode(state: HomeUiState) {
         var recenter by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
         LightTopBar(
-            leftButton = LightBarButton.LightIcon(LightIcons.LIST, onClick = { openPicker(state) }),
+            leftButton = LightBarButton.LightIcon(LightIcons.LIST, onClick = { openPicker(state) }, contentDescription = "Station list"),
             center = LightTopBarCenter.TwoLineDetail(
                 line1 = if (state.mapStyle == MapStyle.Diagram) "Diagram" else "Geographic",
                 line2 = "Tap to switch view",
                 onClick = viewModel::toggleMapStyle,
             ),
-            rightButton = LightBarButton.LightIcon(LightIcons.CROSSHAIR, onClick = { recenter++ }),
+            rightButton = LightBarButton.LightIcon(LightIcons.CROSSHAIR, onClick = { recenter++ }, contentDescription = "Recenter map"),
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val index = state.index
@@ -209,7 +215,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     private fun androidx.compose.foundation.layout.ColumnScope.AlertsMode(state: HomeUiState) {
         LightTopBar(
             center = LightTopBarCenter.Text("Service"),
-            rightButton = LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshService),
+            rightButton = LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshService, contentDescription = "Refresh service status"),
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val index = state.index

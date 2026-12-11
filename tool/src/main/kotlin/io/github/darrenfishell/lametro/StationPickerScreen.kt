@@ -162,7 +162,7 @@ private fun StationRow(
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().lightClickable(onClick = onClick).padding(vertical = 7.dp),
+        Modifier.fillMaxWidth().lightClickable(onClickLabel = station.name, onClick = onClick).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -182,7 +182,7 @@ private fun StationRow(
 private fun LineRow(index: MetroIndex, line: Line, onClick: () -> Unit) {
     val ends = line.directions.map { index.stationName(it.terminus) }.distinct()
     Row(
-        Modifier.fillMaxWidth().lightClickable(onClick = onClick).padding(vertical = 7.dp),
+        Modifier.fillMaxWidth().lightClickable(onClickLabel = line.name, onClick = onClick).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
