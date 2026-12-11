@@ -7,7 +7,6 @@ import com.thelightphone.sdk.callRemoteServiceMethod
 import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.getOrNull
 import io.github.darrenfishell.lametro.data.MetroIndex
-import io.github.darrenfishell.lametro.data.formatDistance
 import io.github.darrenfishell.lametro.live.CanceledSummary
 import io.github.darrenfishell.lametro.live.MetroLive
 import io.github.darrenfishell.lametro.live.TripSnapshot
@@ -26,7 +25,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
-enum class Mode { Station, Map, Alerts }
+enum class Mode { Home, Station, Map, Alerts }
 
 enum class MapStyle { Diagram, Geographic }
 
@@ -34,13 +33,22 @@ enum class FetchState { Idle, Loading, Ok, Failed }
 
 data class LatLon(val lat: Double, val lon: Double)
 
+data class NearestStation(val stationId: String, val meters: Double)
+
 data class HomeUiState(
     val index: MetroIndex? = null,
     val loadError: String? = null,
-    val mode: Mode = Mode.Station,
+    val mode: Mode = Mode.Home,
     val stationId: String? = null,
     val stationReason: String = "",
-    val locating: Boolean = true,
+    /** Whether the OS has granted fine location to this tool. */
+    val permissionGranted: Boolean = false,
+    /** The antenna toggle: permission granted and not switched off by the user. */
+    val locationOn: Boolean = false,
+    val locating: Boolean = false,
+    val nearest: NearestStation? = null,
+    /** Show every line on the landing page even when a nearest station could narrow them down. */
+    val allLines: Boolean = false,
     val saved: Set<String> = emptySet(),
     val snapshot: TripSnapshot? = null,
     val liveState: FetchState = FetchState.Idle,
@@ -52,7 +60,6 @@ data class HomeUiState(
 )
 
 private val LIVE_STALE_AFTER: Duration = Duration.ofMinutes(2)
-private const val FALLBACK_STATION_NAME = "Union"
 
 class HomeViewModel(
     private val readAsset: (String) -> ByteArray,
@@ -62,8 +69,10 @@ class HomeViewModel(
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
-    private var userPickedStation = false
-    private var located = false
+    private var permissionGranted = false
+    private var locationOff = false
+    private var prefsLoaded = false
+    private var locateJob: Job? = null
     private var tickJob: Job? = null
     private var liveJob: Job? = null
 
@@ -83,6 +92,9 @@ class HomeViewModel(
                     stationReason = if (saved.lastStation != null) "Last viewed" else it.stationReason,
                 )
             }
+            locationOff = saved.locationOff
+            prefsLoaded = true
+            syncLocation()
         }
     }
 
@@ -103,27 +115,43 @@ class HomeViewModel(
         tickJob?.cancel()
     }
 
-    /** Picks a starting station once: device location, then the dashboard default, then the last one viewed. */
-    fun locate(hasPermission: Boolean) {
-        if (located) return
-        located = true
-        viewModelScope.launch {
+    /** Called whenever the screen resumes, since the permission dialog or system settings may have changed it. */
+    fun onPermission(granted: Boolean) {
+        permissionGranted = granted
+        _state.update { it.copy(permissionGranted = granted) }
+        syncLocation()
+    }
+
+    /** The antenna button. Turning it on is a no-op until the permission has been granted. */
+    fun setLocationWanted(wanted: Boolean) {
+        locationOff = !wanted
+        viewModelScope.launch { prefs.setLocationOff(locationOff) }
+        syncLocation()
+    }
+
+    /** Makes the antenna state and the cached fix agree with permission and the user's choice. */
+    private fun syncLocation() {
+        if (!prefsLoaded) return
+        val wanted = permissionGranted && !locationOff
+        if (!wanted) {
+            locateJob?.cancel()
+            locateJob = null
+            _state.update { it.copy(locationOn = false, locating = false, myLocation = null, nearest = null) }
+            return
+        }
+        if (_state.value.locationOn) return
+        _state.update { it.copy(locationOn = true, locating = true) }
+        locateJob = viewModelScope.launch {
             val index = awaitIndex()
-            val fix = if (hasPermission) currentFix() else null
-            val fallback = fix ?: defaultLocation()
-            _state.update { it.copy(myLocation = fix) }
-            if (!userPickedStation) {
-                if (fallback != null) {
-                    val (nearest, meters) = index.nearest(fallback.lat, fallback.lon).first()
-                    val reason = if (fix != null) "Nearest · ${formatDistance(meters)}" else "Near your default location"
-                    selectStation(nearest.id, reason, userChoice = false)
-                } else if (_state.value.stationId == null) {
-                    val union = index.stations.first { it.name == FALLBACK_STATION_NAME }
-                    selectStation(union.id, "Set your location to find the nearest station", userChoice = false)
-                }
+            val fix = currentFix()
+            val nearest = fix?.let { index.nearest(it.lat, it.lon).firstOrNull() }
+            _state.update {
+                it.copy(
+                    myLocation = fix,
+                    nearest = nearest?.let { (station, meters) -> NearestStation(station.id, meters) },
+                    locating = false,
+                )
             }
-            _state.update { it.copy(locating = false) }
-            refreshLiveIfStale()
         }
     }
 
@@ -149,13 +177,6 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun defaultLocation(): LatLon? {
-        val r = callRemoteServiceMethod(LightServiceMethod.GetDefaultLocation, Unit).getOrNull() ?: return null
-        val lat = r.latitude ?: return null
-        val lon = r.longitude ?: return null
-        return LatLon(lat, lon)
-    }
-
     private suspend fun awaitIndex(): MetroIndex {
         while (true) {
             _state.value.index?.let { return it }
@@ -163,8 +184,7 @@ class HomeViewModel(
         }
     }
 
-    fun selectStation(id: String, reason: String = "", userChoice: Boolean = true) {
-        if (userChoice) userPickedStation = true
+    fun selectStation(id: String, reason: String = "") {
         val saved = _state.value.saved
         _state.update {
             it.copy(
@@ -177,8 +197,13 @@ class HomeViewModel(
         refreshLiveIfStale()
     }
 
+    fun setAllLines(all: Boolean) {
+        _state.update { it.copy(allLines = all) }
+    }
+
     fun setMode(mode: Mode) {
         _state.update { it.copy(mode = mode) }
+        if (mode == Mode.Station) refreshLiveIfStale()
         if (mode == Mode.Alerts) {
             refreshLiveIfStale(requireStation = false)
             if (_state.value.canceledState != FetchState.Loading) refreshAlerts()
@@ -216,7 +241,7 @@ class HomeViewModel(
 
     private fun refreshLiveIfStale(requireStation: Boolean = true) {
         val snap = _state.value.snapshot
-        if (requireStation && _state.value.stationId == null) return
+        if (requireStation && (_state.value.stationId == null || _state.value.mode != Mode.Station)) return
         if (snap == null || Duration.between(snap.fetchedAt, Instant.now()) > LIVE_STALE_AFTER) refreshLive()
     }
 

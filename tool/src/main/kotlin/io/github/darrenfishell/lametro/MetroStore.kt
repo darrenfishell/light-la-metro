@@ -2,6 +2,7 @@ package io.github.darrenfishell.lametro
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -28,15 +29,19 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
     private val savedKey = stringSetPreferencesKey("saved_stations")
     private val lastKey = stringPreferencesKey("last_station")
     private val mapStyleKey = stringPreferencesKey("map_style")
+    private val locationOffKey = booleanPreferencesKey("location_off")
 
-    data class Snapshot(val saved: Set<String>, val lastStation: String?, val mapStyle: String?)
+    data class Snapshot(val saved: Set<String>, val lastStation: String?, val mapStyle: String?, val locationOff: Boolean)
 
     suspend fun read(): Snapshot {
         val prefs = dataStore.data.first()
-        return Snapshot(prefs[savedKey].orEmpty(), prefs[lastKey], prefs[mapStyleKey])
+        return Snapshot(prefs[savedKey].orEmpty(), prefs[lastKey], prefs[mapStyleKey], prefs[locationOffKey] == true)
     }
 
     suspend fun setSaved(ids: Set<String>) = dataStore.edit { it[savedKey] = ids }
     suspend fun setLastStation(id: String) = dataStore.edit { it[lastKey] = id }
     suspend fun setMapStyle(style: String) = dataStore.edit { it[mapStyleKey] = style }
+
+    /** True once the user has switched the antenna off, so a granted permission alone does not turn it back on. */
+    suspend fun setLocationOff(off: Boolean) = dataStore.edit { it[locationOffKey] = off }
 }

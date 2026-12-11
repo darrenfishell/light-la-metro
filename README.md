@@ -2,13 +2,15 @@
 
 A Light Phone III tool for riding LA Metro rail and the G and J busways. It is built on the [Light SDK](https://github.com/lightphone/light-sdk); the tool lives in [`tool/`](tool) and everything else in this repository is the upstream SDK.
 
-- **Station**: opens at the station nearest to you. Each platform is listed top to bottom by level, each track shows where it goes ("toward Pico"), and the next trains show live minutes when Metro reports them, or scheduled times otherwise. Transfers say whether to go up or down.
+- **Home**: pick a line (letter icons down the left) or open the map. Location is off until you tap the antenna in the top bar; with a fix, Home suggests the nearest station and narrows the icons to the lines that stop there.
+- **Line**: stations top to bottom with compass captions (north/south or east/west). The A Line turns at Union — east/west above, north/south below.
+- **Station**: platforms listed by level, each track shows where it goes ("toward Pico"), and the next trains show live minutes when Metro reports them, or scheduled times otherwise. Transfers say whether to go up or down.
 - **Map**: a schematic diagram of the system, or a geographic map with coastline, freeways and landmarks. Pinch or double-tap to zoom; tap a station to open it.
 - **Service**: trains running, canceled trips and skipped stops per rail line, from Metro's live feed, plus how current the bundled schedule is.
 
-| Station | Split track | Map | Geographic | Service |
-| --- | --- | --- | --- | --- |
-| ![](docs/screens/station-7th-metro-center.png) | ![](docs/screens/station-pico-split.png) | ![](docs/screens/map-diagram-zoomed.png) | ![](docs/screens/map-geographic.png) | ![](docs/screens/service.png) |
+| Home | Nearby | A Line · east | A Line · Union | Station | Map |
+| --- | --- | --- | --- | --- | --- |
+| ![](docs/screens/home.png) | ![](docs/screens/home-nearby.png) | ![](docs/screens/line-a-east.png) | ![](docs/screens/line-a-union.png) | ![](docs/screens/station-7th-metro-center.png) | ![](docs/screens/map-diagram-zoomed.png) |
 
 Stations, schedules and map geometry are bundled in `tool/src/main/assets/metro.json`, so the tool works without a connection. Live data comes from `api.metro.net`: one short read of the rail trip-updates WebSocket when you open a station or tap refresh, never in the background. Your location never leaves the phone.
 
@@ -24,16 +26,14 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home 
 adb shell am start -n io.github.darrenfishell.lametro/com.thelightphone.sdk.LightActivity
 ```
 
-Give the emulator a location so "nearest station" has something to work with (this one is 7th Street / Metro Center):
+Location is opt-in from the antenna on Home. After tapping it and accepting the permission prompt, give the emulator a fix (this one is 7th Street / Metro Center):
 
 ```sh
 adb forward tcp:8090 tcp:8090
-curl -X POST "http://localhost:8090/location/default?latitude=34.0486&longitude=-118.2587"
-# while the tool is asking for a fix (the first few seconds after launch), a live fix also works:
 curl -X POST "http://localhost:8090/location/current?latitude=34.0486&longitude=-118.2587&accuracy=10"
 ```
 
-Accept the location prompt on first launch. Without a location the tool falls back to your default location, then to the last station you viewed.
+Without a fix the line list stays complete; tap a letter to start from that line.
 
 `tool/lighttool.toml` currently points `serverPackage` at the emulator (`com.thelightphone.sdk.emulator`), which is why the build needs `-DlightSdk.allowAltServerPackage=true`. **Switch it back to `com.lightos` before submitting to the Tool Library.**
 
@@ -43,7 +43,7 @@ Accept the location prompt on first launch. Without a location the tool falls ba
 ./gradlew :tool:check -DlightSdk.allowAltServerPackage=true   # lint, SDK source rules, unit tests
 ```
 
-The unit tests cover station layouts (single line, shared trunk, split, crossing with transfers), the schedule clock, and live parsing against recorded Metro messages in `tool/src/test/resources`.
+The unit tests cover station layouts (single line, shared trunk, split, crossing with transfers), the A Line compass turn at Union, the schedule clock, and live parsing against recorded Metro messages in `tool/src/test/resources`.
 
 ## Refreshing the Metro data
 

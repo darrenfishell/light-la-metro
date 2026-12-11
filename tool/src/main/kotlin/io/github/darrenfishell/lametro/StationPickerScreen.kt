@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +35,8 @@ import io.github.darrenfishell.lametro.data.Line
 import io.github.darrenfishell.lametro.data.MetroIndex
 import io.github.darrenfishell.lametro.data.Station
 import io.github.darrenfishell.lametro.data.formatDistance
+import io.github.darrenfishell.lametro.data.lineLayout
+import io.github.darrenfishell.lametro.ui.CompassCaption
 import io.github.darrenfishell.lametro.ui.LineBullet
 import io.github.darrenfishell.lametro.ui.LineBullets
 import io.github.darrenfishell.lametro.ui.SectionHeader
@@ -72,7 +75,7 @@ class StationPickerScreen(
                     SectionHeader("Lines")
                     index.lines.forEach { line ->
                         LineRow(index, line) {
-                            navigateTo({ LineStationsScreen(it, index, line) }) { id -> goBack(id) }
+                            navigateTo({ LineStationsScreen(it, index, line, myLocation) }) { id -> goBack(id) }
                         }
                     }
                     Spacer(Modifier.height(1f.gridUnitsAsDp()))
@@ -82,15 +85,23 @@ class StationPickerScreen(
     }
 }
 
+/** One line's stations top to bottom, with compass captions that follow the line as it changes axis. */
 class LineStationsScreen(
     sealedActivity: SealedLightActivity,
     private val index: MetroIndex,
     private val line: Line,
+    private val myLocation: LatLon? = null,
 ) : SimpleLightScreen<String>(sealedActivity) {
 
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        val layout = remember { index.lineLayout(line.id) }
+        // Only a station on this line is worth flagging as the place to start.
+        val nearest = remember {
+            myLocation?.let { index.nearest(it.lat, it.lon, count = 1).firstOrNull() }
+                ?.takeIf { (station, _) -> line.id in station.lines }
+        }
         LightTheme(colors = themeColors) {
             Column(Modifier.fillMaxSize().background(LightThemeTokens.colors.background)) {
                 LightTopBar(
@@ -98,8 +109,22 @@ class LineStationsScreen(
                     center = LightTopBarCenter.Text(line.name),
                 )
                 LightScrollView(Modifier.weight(1f).padding(horizontal = 1f.gridUnitsAsDp())) {
-                    index.stationsOnLine(line.id).forEach { station ->
-                        StationRow(station, transfersOnly = line.id) { goBack(station.id) }
+                    val stations = layout.stations
+                    val row: @Composable (Station) -> Unit = { station ->
+                        val detail = nearest?.takeIf { it.first.id == station.id }?.let { "Nearest · " + formatDistance(it.second) }
+                        StationRow(station, detail, transfersOnly = line.id) { goBack(station.id) }
+                    }
+                    var from = 0
+                    layout.sections.forEachIndexed { i, section ->
+                        val pivot = layout.pivotIndex(i)
+                        CompassCaption(section.top, towardTop = true, place = stations[if (i == 0) 0 else from - 1].name)
+                        for (n in from until (pivot ?: stations.size)) row(stations[n])
+                        CompassCaption(section.bottom, towardTop = false, place = stations[pivot ?: stations.lastIndex].name)
+                        if (pivot != null) {
+                            // The station where the line turns belongs to both stretches, so it sits between their captions.
+                            row(stations[pivot])
+                            from = pivot + 1
+                        }
                     }
                     Spacer(Modifier.height(1f.gridUnitsAsDp()))
                 }

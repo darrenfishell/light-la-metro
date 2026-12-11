@@ -37,6 +37,9 @@ import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import io.github.darrenfishell.lametro.data.buildStationView
 import io.github.darrenfishell.lametro.ui.AlertsContent
+import io.github.darrenfishell.lametro.ui.LandingContent
+import io.github.darrenfishell.lametro.ui.NearbyStation
+import io.github.darrenfishell.lametro.ui.rememberAntennaPainter
 import io.github.darrenfishell.lametro.ui.MetroMap
 import io.github.darrenfishell.lametro.ui.StationContent
 
@@ -45,7 +48,6 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     LightScreen<Unit, HomeViewModel>(sealedActivity) {
 
     private var resumeCount by mutableIntStateOf(0)
-    private var askedForLocation = false
 
     override val viewModelClass: Class<HomeViewModel>
         get() = HomeViewModel::class.java
@@ -63,16 +65,12 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         val state by viewModel.state.collectAsState()
         val permissionLauncher = rememberPermissionRequestLauncher(Manifest.permission.ACCESS_FINE_LOCATION)
 
+        // Location is opt-in from the antenna, so this only reports the permission; it never prompts by itself.
         LaunchedEffect(resumeCount) {
             val granted = checkPermission(Manifest.permission.ACCESS_FINE_LOCATION).asKotlinResult
                 .map { it.permissionResult == LightServiceMethod.GetPermission.Result.Granted }
                 .getOrDefault(false)
-            if (!granted && !askedForLocation && permissionLauncher != null) {
-                askedForLocation = true
-                permissionLauncher.launch()
-                return@LaunchedEffect
-            }
-            viewModel.locate(granted)
+            viewModel.onPermission(granted)
         }
 
         LightTheme(colors = themeColors) {
@@ -82,16 +80,27 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     .background(LightThemeTokens.colors.background),
             ) {
                 when (state.mode) {
+                    Mode.Home -> HomeMode(state, onAntenna = {
+                        if (state.permissionGranted) {
+                            viewModel.setLocationWanted(!state.locationOn)
+                        } else {
+                            viewModel.setLocationWanted(true)
+                            permissionLauncher?.launch()
+                        }
+                    })
                     Mode.Station -> StationMode(state)
                     Mode.Map -> MapMode(state)
                     Mode.Alerts -> AlertsMode(state)
                 }
                 LightBottomBar(
-                    items = listOf(
-                        LightBarButton.Text("STATION", enabled = state.mode != Mode.Station) { viewModel.setMode(Mode.Station) },
-                        LightBarButton.Text("MAP", enabled = state.mode != Mode.Map) { viewModel.setMode(Mode.Map) },
-                        LightBarButton.Text("ALERTS", enabled = state.mode != Mode.Alerts) { viewModel.setMode(Mode.Alerts) },
-                    ),
+                    items = buildList {
+                        add(LightBarButton.Text("HOME", enabled = state.mode != Mode.Home) { viewModel.setMode(Mode.Home) })
+                        if (state.stationId != null) {
+                            add(LightBarButton.Text("STATION", enabled = state.mode != Mode.Station) { viewModel.setMode(Mode.Station) })
+                        }
+                        add(LightBarButton.Text("MAP", enabled = state.mode != Mode.Map) { viewModel.setMode(Mode.Map) })
+                        add(LightBarButton.Text("ALERTS", enabled = state.mode != Mode.Alerts) { viewModel.setMode(Mode.Alerts) })
+                    },
                 )
             }
         }
@@ -101,6 +110,41 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         val index = state.index ?: return
         navigateTo({ StationPickerScreen(it, index, state.myLocation, state.saved) }) { id ->
             viewModel.selectStation(id)
+        }
+    }
+
+    @Composable
+    private fun androidx.compose.foundation.layout.ColumnScope.HomeMode(state: HomeUiState, onAntenna: () -> Unit) {
+        val index = state.index
+        LightTopBar(
+            leftButton = LightBarButton.Icon(
+                painter = rememberAntennaPainter(state.locationOn),
+                onClick = onAntenna,
+                contentDescription = if (state.locationOn) "Location on" else "Location off",
+            ),
+            center = LightTopBarCenter.Text("LA Metro"),
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                state.loadError != null -> Centered(state.loadError)
+                index == null -> Centered("Loading…")
+                else -> LandingContent(
+                    index = index,
+                    locationOn = state.locationOn,
+                    locating = state.locating,
+                    nearby = state.nearest?.let { n -> index.station(n.stationId)?.let { NearbyStation(it, n.meters) } },
+                    allLines = state.allLines,
+                    lastViewed = state.stationId?.let { index.station(it) },
+                    onLine = { line ->
+                        navigateTo({ LineStationsScreen(it, index, line, state.myLocation) }) { id -> viewModel.selectStation(id) }
+                    },
+                    onStation = { station ->
+                        viewModel.selectStation(station.id, if (station.id == state.nearest?.stationId) "Nearest to you" else "")
+                    },
+                    onMap = { viewModel.setMode(Mode.Map) },
+                    onAllLines = viewModel::setAllLines,
+                )
+            }
         }
     }
 
@@ -116,7 +160,6 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             center = LightTopBarCenter.TwoLineDetail(
                 line1 = station?.name ?: "LA Metro",
                 line2 = when {
-                    station == null && state.locating -> "Finding nearest station…"
                     station == null -> "Tap to choose a station"
                     state.stationReason.isNotEmpty() -> state.stationReason
                     else -> station.lines.joinToString(" · ") { "$it Line" }
@@ -128,7 +171,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 state.loadError != null -> Centered(state.loadError)
-                index == null || station == null -> Centered("Finding nearest station…")
+                index == null || station == null -> Centered("Tap the title to choose a station.")
                 else -> {
                     val view = remember(station, state.snapshot, state.now) {
                         buildStationView(index, station, state.snapshot, state.now)
