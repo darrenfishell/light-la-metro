@@ -41,6 +41,11 @@ data class HomeUiState(
     val mode: Mode = Mode.Home,
     val stationId: String? = null,
     val stationReason: String = "",
+    /**
+     * When the station was opened from a line list, that line id — Back returns there.
+     * Null means Back goes to Home (map / picker / landing).
+     */
+    val stationOriginLineId: String? = null,
     /** Whether the OS has granted fine location to this tool. */
     val permissionGranted: Boolean = false,
     /** The antenna toggle: permission granted and not switched off by the user. */
@@ -249,17 +254,30 @@ class HomeViewModel(
         }
     }
 
-    fun selectStation(id: String, reason: String = "") {
+    fun selectStation(id: String, reason: String = "", fromLineId: String? = null) {
         val saved = _state.value.saved
         _state.update {
             it.copy(
                 stationId = id,
                 stationReason = reason.ifEmpty { if (id in saved) "Saved" else "" },
+                stationOriginLineId = fromLineId,
                 mode = Mode.Station,
             )
         }
         viewModelScope.launch { prefs.setLastStation(id) }
         refreshLiveIfStale()
+    }
+
+    /**
+     * Leave the station page. Returns a line id when the station was opened from that
+     * line’s list so the UI can push [LineStationsScreen] again; otherwise null (Home).
+     */
+    fun backFromStation(): String? {
+        val lineId = _state.value.stationOriginLineId
+        _state.update {
+            it.copy(mode = Mode.Home, stationOriginLineId = null)
+        }
+        return lineId
     }
 
     fun setAllLines(all: Boolean) {

@@ -3,6 +3,7 @@ package io.github.darrenfishell.lametro
 import io.github.darrenfishell.lametro.data.Compass
 import io.github.darrenfishell.lametro.data.MetroIndex
 import io.github.darrenfishell.lametro.data.lineLayout
+import io.github.darrenfishell.lametro.data.matchStationsWildcard
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -73,5 +74,22 @@ class LineLayoutTest {
         assertEquals("Pico", otherWay.stations.first().name)
         assertEquals("Pomona North", otherWay.stations.last().name)
         assertTrue(otherWay.stations.any { it.name == "Union" })
+    }
+
+    @Test
+    fun stationWildcardMatchesSubstringAndGlobTokens() {
+        val a = index.lineLayout("A").stations
+        val beach = matchStationsWildcard("beach", a)
+        assertTrue(beach.any { it.name.contains("Long Beach", ignoreCase = true) })
+
+        val picoGlob = matchStationsWildcard("*pico*", a)
+        assertEquals(listOf("Pico"), picoGlob.map { it.name })
+
+        val multi = matchStationsWildcard("7th street", a)
+        assertTrue(multi.any { it.name.startsWith("7th Street") })
+
+        // Hollywood is B Line — substring wildcards work across the full catalog too.
+        val wood = matchStationsWildcard("wood", index.stations)
+        assertTrue(wood.any { it.name.contains("Hollywood", ignoreCase = true) })
     }
 }

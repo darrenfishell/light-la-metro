@@ -23,6 +23,7 @@ import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.lightClickable
 import io.github.darrenfishell.lametro.FetchState
 import io.github.darrenfishell.lametro.data.DepartureRow
 import io.github.darrenfishell.lametro.data.PlatformView
@@ -34,7 +35,13 @@ import io.github.darrenfishell.lametro.data.relativeArrivalLabel
 import java.time.Instant
 
 @Composable
-fun StationContent(view: StationView, now: Instant, liveState: FetchState, liveAt: Instant?) {
+fun StationContent(
+    view: StationView,
+    now: Instant,
+    liveState: FetchState,
+    liveAt: Instant?,
+    onRefresh: (() -> Unit)? = null,
+) {
     LightScrollView(Modifier.fillMaxSize().padding(horizontal = 1f.gridUnitsAsDp())) {
         view.platforms.forEachIndexed { i, platform ->
             if (i > 0) Spacer(Modifier.height(0.8f.gridUnitsAsDp()))
@@ -48,7 +55,15 @@ fun StationContent(view: StationView, now: Instant, liveState: FetchState, liveA
             statusLine(view, liveState, liveAt),
             LightTextVariant.Superfine,
             lighten = true,
-            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+            modifier = Modifier
+                .padding(bottom = 1f.gridUnitsAsDp())
+                .then(
+                    if (onRefresh != null) {
+                        Modifier.lightClickable(onClickLabel = "Refresh live arrivals", onClick = onRefresh)
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 }

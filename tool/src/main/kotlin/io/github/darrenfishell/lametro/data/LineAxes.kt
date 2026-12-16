@@ -62,23 +62,47 @@ data class LineLayout(val stations: List<Station>, val sections: List<AxisSectio
 }
 
 /**
- * Stations on [stations] matching [query] as whitespace-separated wildcards (each token must
- * appear somewhere in the name). Ranked starts-with, then word-prefix, then contains.
+ * Stations on [stations] matching [query] as whitespace-separated wildcards.
+ *
+ * Each token must match the name as a substring (so `wood` hits Hollywood). Optional `*` / `?`
+ * glob characters are supported (`*wood*`, `7th*`, `van?nuys` after stripping separators).
+ * Ranked starts-with, then word-prefix, then contains.
  */
 fun matchStationsWildcard(query: String, stations: List<Station>): List<Station> {
-    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).mapNotNull { raw ->
+        val t = raw.trim()
+        if (t.isEmpty() || t.all { it == '*' || it == '?' }) null else t
+    }
     if (tokens.isEmpty()) return stations
     return stations.mapNotNull { station ->
         val name = station.name.lowercase()
-        if (tokens.any { it !in name }) return@mapNotNull null
-        val first = tokens.first()
+        if (tokens.any { !tokenMatchesStationName(it, name) }) return@mapNotNull null
+        val first = tokens.first().trim('*', '?')
         val rank = when {
+            first.isEmpty() -> 2
             name.startsWith(first) -> 0
             name.split(Regex("[^a-z0-9]+")).any { it.startsWith(first) } -> 1
             else -> 2
         }
         rank to station
     }.sortedWith(compareBy({ it.first }, { it.second.name })).map { it.second }
+}
+
+/** Substring match, or glob when the token contains `*` / `?` (matched anywhere in the name). */
+internal fun tokenMatchesStationName(token: String, nameLower: String): Boolean {
+    if ('*' !in token && '?' !in token) return token in nameLower
+    val pattern = buildString {
+        append(".*")
+        token.forEach { ch ->
+            when (ch) {
+                '*' -> append(".*")
+                '?' -> append('.')
+                else -> append(Regex.escape(ch.toString()))
+            }
+        }
+        append(".*")
+    }
+    return Regex(pattern).containsMatchIn(nameLower)
 }
 
 /** Best station on [stations] for a typed [query], or null if nothing matches. */
