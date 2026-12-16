@@ -236,8 +236,9 @@ class LineStationsScreen(
 }
 
 /**
- * Station search for one line. Typing filters the match list live (wildcard tokens); tap a
- * row or SEARCH to choose. Uses the SDK text editor so the Light keyboard stays in policy.
+ * Station search for one line — same shape as Light contacts search: open the keyboard,
+ * type (wildcard tokens: substring or `*`/`?`), then SEARCH. One match selects immediately;
+ * otherwise show the filtered list to pick from.
  */
 class LineStationSearchScreen(
     sealedActivity: SealedLightActivity,

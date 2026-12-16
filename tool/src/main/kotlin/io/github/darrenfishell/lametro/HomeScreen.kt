@@ -136,7 +136,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 favoriteLines = state.favoriteLines,
                 onToggleFavorite = viewModel::toggleFavoriteLine,
             )
-        }) { id -> viewModel.selectStation(id) }
+        }) { id -> viewModel.selectStation(id, fromLineId = line.id) }
     }
 
     @Composable
@@ -171,14 +171,18 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         val index = state.index
         val station = state.stationId?.let { index?.station(it) }
         val saved = station != null && station.id in state.saved
+        val fromLine = state.stationOriginLineId != null
         LightTopBar(
-            leftButton = station?.let {
-                LightBarButton.LightIcon(
-                    if (saved) LightIcons.STAR else LightIcons.STAR_OUTLINE,
-                    onClick = viewModel::toggleSaved,
-                    contentDescription = if (saved) "Remove saved station" else "Save station",
-                )
-            },
+            leftButton = LightBarButton.LightIcon(
+                LightIcons.BACK,
+                onClick = {
+                    val lineId = viewModel.backFromStation()
+                    if (lineId != null && index != null) {
+                        index.lines.find { it.id == lineId }?.let { openLine(index, it, state) }
+                    }
+                },
+                contentDescription = if (fromLine) "Back to line" else "Back to home",
+            ),
             center = LightTopBarCenter.TwoLineDetail(
                 line1 = station?.name ?: "LA Metro",
                 line2 = when {
@@ -189,7 +193,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 onClick = { openPicker(state) },
             ),
             rightButton = station?.let {
-                LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshLive, contentDescription = "Refresh live arrivals")
+                LightBarButton.LightIcon(
+                    if (saved) LightIcons.STAR else LightIcons.STAR_OUTLINE,
+                    onClick = viewModel::toggleSaved,
+                    contentDescription = if (saved) "Remove saved station" else "Save station",
+                )
             },
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -201,7 +209,13 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         buildStationView(index, station, state.snapshot, state.now)
                     }
                     androidx.compose.runtime.key(station.id) {
-                        StationContent(view, state.now, state.liveState, state.snapshot?.fetchedAt)
+                        StationContent(
+                            view,
+                            state.now,
+                            state.liveState,
+                            state.snapshot?.fetchedAt,
+                            onRefresh = viewModel::refreshLive,
+                        )
                     }
                 }
             }
