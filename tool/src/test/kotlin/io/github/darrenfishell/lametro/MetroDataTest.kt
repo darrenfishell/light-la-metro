@@ -154,4 +154,12 @@ class MetroDataTest {
         assertTrue("failed" in line.lowercase() || "unavailable" in line.lowercase(), line)
         assertTrue("Live ·" !in line, line)
     }
+
+    @Test
+    fun relativeArrivalLabelUsesPlusMinutesOrUnderOne() {
+        val now = Instant.parse("2026-12-10T20:00:00Z")
+        assertEquals("<1 min", io.github.darrenfishell.lametro.data.relativeArrivalLabel(now.epochSecond + 45, now))
+        assertEquals("(+1)", io.github.darrenfishell.lametro.data.relativeArrivalLabel(now.epochSecond + 60, now))
+        assertEquals("(+12)", io.github.darrenfishell.lametro.data.relativeArrivalLabel(now.epochSecond + 12 * 60 + 30, now))
+    }
 }

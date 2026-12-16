@@ -58,4 +58,20 @@ class LineLayoutTest {
         assertEquals(Compass.West, layout.sections[1].top)
         assertEquals(Compass.East, layout.sections[1].bottom)
     }
+
+    @Test
+    fun startingAtStationShowsLineFromThereAndFlipGoesOtherWay() {
+        val base = index.lineLayout("A")
+        val pico = base.stations.first { it.name == "Pico" }
+        val fromPico = base.startingAt(pico.id)
+        assertEquals("Pico", fromPico.stations.first().name)
+        assertEquals("Downtown Long Beach", fromPico.stations.last().name)
+        assertEquals(1, fromPico.sections.size)
+        assertEquals(Compass.North, fromPico.sections[0].top)
+
+        val otherWay = base.flipped().startingAt(pico.id)
+        assertEquals("Pico", otherWay.stations.first().name)
+        assertEquals("Pomona North", otherWay.stations.last().name)
+        assertTrue(otherWay.stations.any { it.name == "Union" })
+    }
 }

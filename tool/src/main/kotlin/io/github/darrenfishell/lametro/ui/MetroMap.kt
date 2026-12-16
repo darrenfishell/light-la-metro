@@ -35,9 +35,11 @@ import androidx.compose.ui.unit.sp
 import com.thelightphone.sdk.ui.LightThemeTokens
 import io.github.darrenfishell.lametro.LatLon
 import io.github.darrenfishell.lametro.MapStyle
+import io.github.darrenfishell.lametro.data.Landmark
 import io.github.darrenfishell.lametro.data.Line
 import io.github.darrenfishell.lametro.data.MetroIndex
 import io.github.darrenfishell.lametro.data.Station
+import io.github.darrenfishell.lametro.data.distanceMeters
 import kotlin.math.cos
 import kotlin.math.min
 
@@ -50,10 +52,16 @@ private val COS_REF = cos(Math.toRadians(REF_LAT)).toFloat()
 private fun geoWorld(lat: Double, lon: Double) =
     Offset(((lon - REF_LON) * COS_REF * GEO_UNIT).toFloat(), ((REF_LAT - lat) * GEO_UNIT).toFloat())
 
-private class MapModel(index: MetroIndex, val style: MapStyle) {
-    val lines: List<Line> = index.lines
-    val stations: List<Station> = index.stations.filter {
-        if (style == MapStyle.Diagram) !it.minor && it.sx != null && it.sy != null else !it.minor
+private class MapModel(
+    index: MetroIndex,
+    val style: MapStyle,
+    /** When non-null, only these line ids (and stations they serve) are drawn. */
+    val visibleLineIds: Set<String>? = null,
+) {
+    val lines: List<Line> = index.lines.filter { visibleLineIds == null || it.id in visibleLineIds }
+    val stations: List<Station> = index.stations.filter { s ->
+        val onVisibleLine = visibleLineIds == null || s.lines.any { it in visibleLineIds }
+        onVisibleLine && if (style == MapStyle.Diagram) !s.minor && s.sx != null && s.sy != null else !s.minor
     }
     val world: Map<String, Offset> = stations.associate { s ->
         s.id to if (style == MapStyle.Diagram) {
@@ -61,9 +69,6 @@ private class MapModel(index: MetroIndex, val style: MapStyle) {
         } else {
             geoWorld(s.lat, s.lon)
         }
-    }
-    val bounds: Rect = world.values.let { pts ->
-        Rect(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
     }
 
     /** Diagram segments keyed by the station pair, listing every line that runs along it. */
@@ -81,6 +86,16 @@ private class MapModel(index: MetroIndex, val style: MapStyle) {
 
     val geoLines: Map<String, List<Offset>> = lines.associate { line ->
         line.id to line.geo.map { geoWorld(it[0], it[1]) }
+    }
+
+    // Fit must cover station dots and geographic track (routes bow past the station hull).
+    val bounds: Rect = run {
+        val pts = buildList {
+            addAll(world.values)
+            if (style == MapStyle.Geographic) geoLines.values.forEach { addAll(it) }
+        }
+        if (pts.isEmpty()) Rect(0f, 0f, 1f, 1f)
+        else Rect(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
     }
     val coast: List<List<Offset>> = index.data.basemap.coast.map { run -> run.map { geoWorld(it[0], it[1]) } }
     val roadsByKind: Map<String, List<List<Offset>>> = index.data.basemap.roads
@@ -108,84 +123,311 @@ fun MetroMap(
     style: MapStyle,
     selectedId: String?,
     myLocation: LatLon?,
-    recenterSignal: Int,
+    /** Bump to pan to [myLocation] without changing zoom. */
+    centerOnMeSignal: Int = 0,
+    /** Bump to zoom/pan so the visible network fits the canvas. */
+    fitAllSignal: Int = 0,
     onStationTap: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** null = every line; otherwise only these line ids. */
+    visibleLineIds: Set<String>? = null,
 ) {
-    val model = remember(index, style) { MapModel(index, style) }
+    // Draw this style only after the viewport for it is ready — avoids a zoom jump on toggle.
+    var renderStyle by remember { mutableStateOf(style) }
+    val model = remember(index, renderStyle, visibleLineIds) { MapModel(index, renderStyle, visibleLineIds) }
     val colors = LightThemeTokens.colors
     val labelStyle = LightThemeTokens.typography.superfine.let { it.copy(fontSize = 11.sp, lineHeight = 12.sp) }
     val measurer = rememberTextMeasurer()
 
     var canvasSize by remember { mutableStateOf(Size.Zero) }
-    var scale by remember(style) { mutableFloatStateOf(0f) }
-    var center by remember(style) { mutableStateOf(Offset.Zero) }
+    // Viewport survives diagram ↔ geographic so we can re-anchor on the tracked station.
+    var scale by remember { mutableFloatStateOf(0f) }
+    var center by remember { mutableStateOf(Offset.Zero) }
+    // Fit scale for the content currently on screen; used to detect “fully zoomed out”
+    // and to preserve relative zoom when style or visible lines change.
+    var fitScale by remember { mutableFloatStateOf(0f) }
+    var trackedModel by remember { mutableStateOf<MapModel?>(null) }
+    // Station nearest the screen midpoint — highlighted, and pinned to its screen
+    // pixel across diagram ↔ geographic (not snapped to mid-view on toggle).
+    var centroidStationId by remember { mutableStateOf<String?>(null) }
 
-    // Slightly padded so terminus bullets just outside the station hull stay reachable.
+    // Pan limits: network hull plus a little slack for terminus badges.
     val contentBounds = remember(model) {
         val b = model.bounds
-        val pad = maxOf(b.width, b.height) * 0.1f
+        val pad = maxOf(b.width, b.height) * 0.08f
         Rect(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad)
     }
 
-    fun fitScaleFor(size: Size): Float =
-        min(size.width / contentBounds.width, size.height / contentBounds.height)
+    /**
+     * Fit scale that keeps [bounds] inside the canvas with a screen-space margin.
+     * Extra bottom inset clears the on-canvas legend so southern termini aren't covered.
+     */
+    fun fitScaleFor(size: Size, bounds: Rect = model.bounds): Float {
+        val insetX = size.width * 0.1f
+        val insetTop = size.height * 0.08f
+        val insetBottom = size.height * 0.08f + size.height * 0.1f // legend + labels
+        val availW = (size.width - 2f * insetX).coerceAtLeast(1f)
+        val availH = (size.height - insetTop - insetBottom).coerceAtLeast(1f)
+        val bw = bounds.width.coerceAtLeast(1f)
+        val bh = bounds.height.coerceAtLeast(1f)
+        return min(availW / bw, availH / bh)
+    }
 
-    fun clampCenter(c: Offset, s: Float, size: Size): Offset {
+    fun fitInsets(size: Size): Pair<Float, Float> {
+        val insetTop = size.height * 0.08f
+        val insetBottom = size.height * 0.08f + size.height * 0.1f
+        return insetTop to insetBottom
+    }
+
+    fun clampCenter(c: Offset, s: Float, size: Size, bounds: Rect = contentBounds): Offset {
         val halfW = size.width / (2f * s)
         val halfH = size.height / (2f * s)
-        val x = if (contentBounds.width <= size.width / s) {
-            contentBounds.center.x
+        val x = if (bounds.width <= size.width / s) {
+            bounds.center.x
         } else {
-            c.x.coerceIn(contentBounds.left + halfW, contentBounds.right - halfW)
+            c.x.coerceIn(bounds.left + halfW, bounds.right - halfW)
         }
-        val y = if (contentBounds.height <= size.height / s) {
-            contentBounds.center.y
+        val y = if (bounds.height <= size.height / s) {
+            bounds.center.y
         } else {
-            c.y.coerceIn(contentBounds.top + halfH, contentBounds.bottom - halfH)
+            c.y.coerceIn(bounds.top + halfH, bounds.bottom + halfH)
         }
         return Offset(x, y)
     }
 
-    fun fit(size: Size) {
-        if (size.width <= 0f) return
-        scale = fitScaleFor(size)
-        center = clampCenter(contentBounds.center, scale, size)
+    fun refreshCentroid(at: Offset = center, from: MapModel = model) {
+        centroidStationId = from.stations.minByOrNull {
+            (from.world.getValue(it.id) - at).getDistance()
+        }?.id
     }
 
-    LaunchedEffect(recenterSignal, canvasSize, style) {
-        if (canvasSize.width > 0f && (scale == 0f || recenterSignal > 0)) fit(canvasSize)
+    fun fit(size: Size, from: MapModel = model) {
+        if (size.width <= 0f) return
+        val bounds = from.bounds
+        val s = fitScaleFor(size, bounds)
+        scale = s
+        fitScale = s
+        // Optical center sits in the available rect above the legend, not the raw canvas midpoint.
+        val (insetTop, insetBottom) = fitInsets(size)
+        val availCenterY = insetTop + (size.height - insetTop - insetBottom) / 2f
+        val shiftY = (availCenterY - size.height / 2f) / s
+        center = Offset(bounds.center.x, bounds.center.y - shiftY)
+        refreshCentroid(from = from)
+    }
+
+    /** World [center] such that [world] draws at [screen] under [s]. */
+    fun centerForWorldAtScreen(world: Offset, screen: Offset, s: Float, size: Size): Offset =
+        Offset(
+            world.x - (screen.x - size.width / 2f) / s,
+            world.y - (screen.y - size.height / 2f) / s,
+        )
+
+    /**
+     * Scale for [next] so nearby stations keep roughly the same on-screen spacing as in [prev].
+     * Fit-relative zoom looks wrong across diagram ↔ geographic (different world metrics).
+     */
+    fun scalePreservingLocalSpan(
+        prev: MapModel,
+        next: MapModel,
+        anchorId: String,
+        currentScale: Float,
+        newFit: Float,
+    ): Float {
+        val anchorPrev = prev.world.getValue(anchorId)
+        val neighbors = prev.stations.asSequence()
+            .map { it.id }
+            .filter { it != anchorId && it in next.world }
+            .map { id -> id to (prev.world.getValue(id) - anchorPrev).getDistance() }
+            .filter { it.second > 1e-2f }
+            .sortedBy { it.second }
+            .take(3)
+            .toList()
+        if (neighbors.isEmpty()) {
+            val ratio = if (fitScale > 0f) (currentScale / fitScale).coerceAtLeast(1f) else 1f
+            return (newFit * ratio).coerceIn(newFit, newFit * 14f)
+        }
+        val anchorNext = next.world.getValue(anchorId)
+        val target = neighbors.map { (id, dPrev) ->
+            val dNext = (next.world.getValue(id) - anchorNext).getDistance().coerceAtLeast(1e-2f)
+            dPrev * currentScale / dNext
+        }.average().toFloat()
+        return target.coerceIn(newFit, newFit * 14f)
+    }
+
+    /**
+     * Apply viewport for [next] before it becomes the drawn model.
+     * Filter changes (favorites ↔ all) always re-fit. Style toggles keep the
+     * centroid on the same screen pixel and preserve local station spacing.
+     */
+    fun adoptModel(next: MapModel, size: Size, forceFit: Boolean = false) {
+        val prev = trackedModel
+        val filterChanged = prev?.visibleLineIds != next.visibleLineIds
+        if (scale == 0f || fitScale <= 0f || prev == null || forceFit || filterChanged) {
+            fit(size, next)
+            trackedModel = next
+            return
+        }
+
+        val newFit = fitScaleFor(size, next.bounds)
+        // Station nearest the current screen center; must exist in both world systems.
+        val anchorId = run {
+            val current = centroidStationId?.takeIf { it in prev.world }
+                ?: prev.stations.minByOrNull {
+                    (prev.world.getValue(it.id) - center).getDistance()
+                }?.id
+            current?.takeIf { it in next.world }
+        }
+
+        val styleChanged = prev.style != next.style
+        val newScale = when {
+            styleChanged && anchorId != null ->
+                scalePreservingLocalSpan(prev, next, anchorId, scale, newFit)
+            else -> {
+                val zoomRatio = if (fitScale > 0f) (scale / fitScale).coerceAtLeast(1f) else 1f
+                (newFit * zoomRatio).coerceIn(newFit, newFit * 14f)
+            }
+        }
+
+        if (anchorId != null) {
+            val oldWorld = prev.world.getValue(anchorId)
+            val screen = Offset(
+                (oldWorld.x - center.x) * scale + size.width / 2f,
+                (oldWorld.y - center.y) * scale + size.height / 2f,
+            )
+            val newWorld = next.world.getValue(anchorId)
+            scale = newScale
+            fitScale = newFit
+            // Keep that station on the same screen pixel — do not recenter it.
+            center = centerForWorldAtScreen(newWorld, screen, newScale, size)
+            centroidStationId = anchorId
+        } else {
+            scale = newScale
+            fitScale = newFit
+            val panBounds = run {
+                val b = next.bounds
+                val pad = maxOf(b.width, b.height) * 0.08f
+                Rect(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad)
+            }
+            center = clampCenter(center, newScale, size, panBounds)
+            refreshCentroid(from = next)
+        }
+        trackedModel = next
+    }
+
+    /** Pan so [myLocation] is centered; keep the current zoom. */
+    fun centerOnMyLocation(size: Size) {
+        if (size.width <= 0f) return
+        val loc = myLocation ?: return
+        val anchor = if (renderStyle == MapStyle.Geographic) {
+            geoWorld(loc.lat, loc.lon)
+        } else {
+            val nearest = model.stations.minByOrNull {
+                distanceMeters(loc.lat, loc.lon, it.lat, it.lon)
+            } ?: return
+            model.world.getValue(nearest.id)
+        }
+        val minScale = fitScaleFor(size)
+        if (scale <= 0f) {
+            // First paint edge case — establish a readable zoom near the user.
+            val target = (minScale * 4f).coerceIn(minScale, minScale * 14f)
+            scale = target
+            fitScale = minScale
+            center = clampCenter(anchor, target, size)
+        } else {
+            fitScale = minScale
+            center = clampCenter(anchor, scale, size)
+        }
+        refreshCentroid()
+    }
+
+    // Refit on size changes while at (or still seeking) fit zoom — the first
+    // onSizeChanged can arrive before the map Box has its final height.
+    LaunchedEffect(canvasSize) {
+        if (canvasSize.width <= 0f) return@LaunchedEffect
+        val atFit = scale == 0f || (fitScale > 0f && scale <= fitScale * 1.05f)
+        if (atFit) {
+            fit(canvasSize)
+            trackedModel = model
+        }
+    }
+
+    LaunchedEffect(centerOnMeSignal) {
+        if (centerOnMeSignal > 0 && canvasSize.width > 0f) {
+            centerOnMyLocation(canvasSize)
+            trackedModel = model
+        }
+    }
+
+    LaunchedEffect(fitAllSignal) {
+        if (fitAllSignal > 0 && canvasSize.width > 0f) {
+            fit(canvasSize)
+            trackedModel = model
+        }
+    }
+
+    // Favorites / line-filter changes (same style): always re-fit the new line set.
+    LaunchedEffect(model, canvasSize) {
+        if (canvasSize.width <= 0f) return@LaunchedEffect
+        if (trackedModel === model) return@LaunchedEffect
+        if (trackedModel?.style == model.style) {
+            adoptModel(model, canvasSize, forceFit = trackedModel?.visibleLineIds != model.visibleLineIds)
+        }
+    }
+
+    // Style prop changed: lock the current centroid's screen pixel, then flip
+    // renderStyle so the first drawn frame of the new style already matches.
+    LaunchedEffect(style, canvasSize, visibleLineIds, index) {
+        if (style == renderStyle) return@LaunchedEffect
+        if (canvasSize.width <= 0f) return@LaunchedEffect
+        refreshCentroid()
+        val next = MapModel(index, style, visibleLineIds)
+        adoptModel(next, canvasSize, forceFit = false)
+        renderStyle = style
     }
 
     fun toScreen(p: Offset): Offset =
         Offset((p.x - center.x) * scale + canvasSize.width / 2, (p.y - center.y) * scale + canvasSize.height / 2)
 
+    fun viewWorldRect(): Rect {
+        val halfW = canvasSize.width / (2f * scale)
+        val halfH = canvasSize.height / (2f * scale)
+        val margin = maxOf(halfW, halfH) * 0.15f
+        return Rect(
+            center.x - halfW - margin,
+            center.y - halfH - margin,
+            center.x + halfW + margin,
+            center.y + halfH + margin,
+        )
+    }
+
     Canvas(
         modifier
             .clipToBounds()
             .onSizeChanged { canvasSize = Size(it.width.toFloat(), it.height.toFloat()) }
-            .pointerInput(style, contentBounds) {
+            .pointerInput(model, contentBounds) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     if (scale == 0f) return@detectTransformGestures
                     val view = Size(size.width.toFloat(), size.height.toFloat())
-                    val fitScale = fitScaleFor(view)
-                    val newScale = (scale * zoom).coerceIn(fitScale, fitScale * 14f)
+                    val minScale = fitScaleFor(view)
+                    val newScale = (scale * zoom).coerceIn(minScale, minScale * 14f)
                     val half = Offset(view.width / 2f, view.height / 2f)
                     val worldAtCentroid = center + (centroid - half) / scale
                     center = clampCenter(worldAtCentroid - (centroid - half) / newScale - pan / newScale, newScale, view)
                     scale = newScale
+                    refreshCentroid()
                 }
             }
-            .pointerInput(style, contentBounds) {
+            .pointerInput(model, contentBounds) {
                 detectTapGestures(
                     onDoubleTap = { pos ->
                         val view = Size(size.width.toFloat(), size.height.toFloat())
-                        val fitScale = fitScaleFor(view)
+                        val minScale = fitScaleFor(view)
                         val half = Offset(view.width / 2f, view.height / 2f)
                         val world = center + (pos - half) / scale
-                        val newScale = (scale * 2f).coerceIn(fitScale, fitScale * 14f)
+                        val newScale = (scale * 2f).coerceIn(minScale, minScale * 14f)
                         scale = newScale
                         center = clampCenter(world - (pos - half) / newScale, newScale, view)
+                        refreshCentroid()
                     },
                     onTap = { pos ->
                         val hitRadius = 28.dp.toPx()
@@ -204,28 +446,41 @@ fun MetroMap(
         val faint = colors.contentSecondary
 
         val zoomedIn = if (canvasSize.width > 0f) scale / fitScaleFor(canvasSize) else 1f
+        val visible = viewWorldRect()
 
-        if (style == MapStyle.Geographic) {
-            model.coast.forEach { drawPolyline(it.map(::toScreen), faint, 1.5.dp.toPx()) }
-            // Freeways always; primary arterials near the rail network once zoomed in.
+        if (renderStyle == MapStyle.Geographic) {
+            model.coast.forEach { run ->
+                if (!polylineIntersects(run, visible)) return@forEach
+                drawPolyline(run.map(::toScreen), faint, 1.5.dp.toPx())
+            }
             fun roadLayer(kind: String, alpha: Float, widthDp: Float) {
-                model.roadsByKind[kind].orEmpty().forEach {
-                    drawPolyline(it.map(::toScreen), faint.copy(alpha = alpha), widthDp.dp.toPx())
+                model.roadsByKind[kind].orEmpty().forEach { run ->
+                    if (!polylineIntersects(run, visible)) return@forEach
+                    drawPolyline(run.map(::toScreen), faint.copy(alpha = alpha), widthDp.dp.toPx())
                 }
             }
             roadLayer("freeway", 0.55f, 1.4f)
             if (zoomedIn > 1.35f) roadLayer("arterial", 0.4f, 1.1f)
         }
 
-        drawNetwork(model, style, ::toScreen, ink, paper)
+        drawNetwork(model, renderStyle, ::toScreen, ink, paper, visible)
 
         val placed = mutableListOf<Rect>(legendRect(measurer, labelStyle))
         val selected = selectedId?.let { model.world[it] }?.let(::toScreen)
 
         model.stations.forEach { s ->
-            val p = toScreen(model.world.getValue(s.id))
+            val world = model.world.getValue(s.id)
+            if (!visible.contains(world) && s.id != selectedId && s.id != centroidStationId) return@forEach
+            val p = toScreen(world)
             val major = model.isMajor(s)
             val r = (if (s.lines.size > 1) 5.5f else if (major) 4.5f else 3.5f).dp.toPx()
+            // Soft drop shadow on the viewport centroid — same station stays marked across
+            // diagram ↔ geographic so the eye can track the fixed anchor.
+            if (s.id == centroidStationId) {
+                val lift = 2.dp.toPx()
+                drawCircle(ink.copy(alpha = 0.12f), r + 2.5.dp.toPx(), p + Offset(lift, lift))
+                drawCircle(ink.copy(alpha = 0.28f), r + 1.dp.toPx(), p + Offset(lift * 0.75f, lift * 0.75f))
+            }
             drawCircle(paper, r, p)
             drawCircle(ink, r, p, style = Stroke(1.6.dp.toPx()))
             placed += Rect(p, r + 1.dp.toPx())
@@ -233,58 +488,101 @@ fun MetroMap(
         if (selected != null) {
             drawCircle(ink, 11.dp.toPx(), selected, style = Stroke(2.5.dp.toPx()))
         }
-        if (style == MapStyle.Geographic && myLocation != null) {
+        if (renderStyle == MapStyle.Geographic && myLocation != null) {
             val me = toScreen(geoWorld(myLocation.lat, myLocation.lon))
             drawCircle(ink, 4.dp.toPx(), me)
             drawCircle(ink, 9.dp.toPx(), me, style = Stroke(1.5.dp.toPx()))
         }
 
-        drawTerminusBullets(model, style, ::toScreen, ink, paper, measurer, placed)
+        drawTerminusBullets(model, renderStyle, ::toScreen, ink, paper, measurer, placed)
 
         val ordered = model.stations.sortedWith(
             compareByDescending<Station> { it.id == selectedId }
+                .thenByDescending { it.id == centroidStationId }
                 .thenByDescending { it.lines.size }
                 .thenByDescending { model.isMajor(it) },
         )
         ordered.forEach { s ->
             val showAll = zoomedIn > 1.8f
-            if (!showAll && !model.isMajor(s) && s.id != selectedId) return@forEach
-            val p = toScreen(model.world.getValue(s.id))
-            val bold = s.id == selectedId || s.lines.size > 1
+            if (!showAll && !model.isMajor(s) && s.id != selectedId && s.id != centroidStationId) return@forEach
+            val world = model.world.getValue(s.id)
+            if (!visible.contains(world) && s.id != selectedId && s.id != centroidStationId) return@forEach
+            val p = toScreen(world)
+            val bold = s.id == selectedId || s.id == centroidStationId || s.lines.size > 1
             placeLabel(
                 measurer, s.name, p, 8.dp.toPx(),
                 labelStyle.copy(fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal), ink, paper, placed,
-                force = s.id == selectedId,
+                force = s.id == selectedId || s.id == centroidStationId,
             )
         }
 
+        // Geographic overview stays sparse — only a few orientation anchors until the user zooms.
+        // (OSM baked ~250 places; fit used to flood the map with airports/stadiums/parks.)
+        // Relative to fit scale: 2× double-tap is still overview-ish; keep POIs scarce until deeper.
         val landmarkMinZoom = mapOf(
-            "airport" to 0f, "stadium" to 0.8f, "university" to 1.1f, "landmark" to 1.0f,
-            "hospital" to 1.7f, "museum" to 1.9f, "park" to 2.3f, "shopping" to 2.5f,
+            "airport" to 2.6f, "stadium" to 3.0f, "university" to 3.2f, "landmark" to 2.8f,
+            "hospital" to 4.0f, "museum" to 4.2f, "park" to 5.0f, "shopping" to 5.5f,
         )
-        index.data.landmarks.forEach { lm ->
-            val onDiagram = style != MapStyle.Geographic
-            // Schematic only gets a few orientation anchors; the dense OSM set is geographic-only.
-            if (onDiagram && lm.kind !in setOf("airport", "stadium", "landmark")) return@forEach
-            if (!onDiagram && zoomedIn < (landmarkMinZoom[lm.kind] ?: 1.2f)) return@forEach
-            val anchor = if (style == MapStyle.Geographic) {
-                toScreen(geoWorld(lm.lat, lm.lon))
-            } else {
-                lm.nearStation?.let { model.world[it] }?.let(::toScreen) ?: return@forEach
-            }
-            if (style == MapStyle.Geographic) {
-                val h = 3.dp.toPx()
-                drawRect(faint, Offset(anchor.x - h, anchor.y - h), Size(2 * h, 2 * h))
-            }
-            placeLabel(
-                measurer, lm.name, anchor, 10.dp.toPx(),
-                labelStyle.copy(fontStyle = FontStyle.Italic, fontSize = labelStyle.fontSize * 0.92f), faint, paper, placed,
-                preferBelow = true,
+        val landmarkKindRank = mapOf(
+            "airport" to 0, "stadium" to 1, "landmark" to 2, "university" to 3,
+            "museum" to 4, "hospital" to 5, "park" to 6, "shopping" to 7,
+        )
+        // Always OK at fit so the county-scale map still has a handful of bearings.
+        val overviewAnchors = setOf(
+            "LAX", "Port of LA", "Dodger Stadium", "SoFi Stadium", "Rose Bowl",
+            "USC", "UCLA", "Griffith Observatory", "Santa Monica Pier",
+        )
+        val onDiagram = renderStyle != MapStyle.Geographic
+        index.data.landmarks
+            .sortedWith(
+                compareBy<Landmark> { landmarkKindRank[it.kind] ?: 9 }
+                    .thenBy { it.name.length }
+                    .thenBy { it.name },
             )
-        }
+            .forEach { lm ->
+                // Schematic: only the overview anchors. Geographic: those at fit, more after zoom.
+                if (onDiagram) {
+                    if (lm.name !in overviewAnchors) return@forEach
+                } else {
+                    val overview = lm.name in overviewAnchors
+                    if (!overview && zoomedIn < (landmarkMinZoom[lm.kind] ?: 2.0f)) return@forEach
+                }
+                val anchor = if (renderStyle == MapStyle.Geographic) {
+                    val world = geoWorld(lm.lat, lm.lon)
+                    if (!visible.contains(world)) return@forEach
+                    toScreen(world)
+                } else {
+                    lm.nearStation?.let { model.world[it] }?.let(::toScreen) ?: return@forEach
+                }
+                val labeled = placeLabel(
+                    measurer, lm.name, anchor, 10.dp.toPx(),
+                    labelStyle.copy(fontStyle = FontStyle.Italic, fontSize = labelStyle.fontSize * 0.92f), faint, paper, placed,
+                    preferBelow = true,
+                )
+                // Marker only when the label stuck — orphan squares were adding noise at fit.
+                if (labeled && renderStyle == MapStyle.Geographic) {
+                    val h = 3.dp.toPx()
+                    drawRect(faint, Offset(anchor.x - h, anchor.y - h), Size(2 * h, 2 * h))
+                }
+            }
 
         drawLegend(measurer, labelStyle, ink, paper)
     }
+}
+
+private fun polylineIntersects(points: List<Offset>, view: Rect): Boolean {
+    if (points.isEmpty()) return false
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    for (p in points) {
+        if (p.x < minX) minX = p.x
+        if (p.y < minY) minY = p.y
+        if (p.x > maxX) maxX = p.x
+        if (p.y > maxY) maxY = p.y
+    }
+    return view.overlaps(Rect(minX, minY, maxX, maxY))
 }
 
 private fun DrawScope.drawPolyline(points: List<Offset>, color: Color, width: Float, dash: PathEffect? = null) {
@@ -306,6 +604,7 @@ private fun DrawScope.drawNetwork(
     toScreen: (Offset) -> Offset,
     ink: Color,
     paper: Color,
+    visible: Rect,
 ) {
     val railW = 4.dp.toPx()
     val subwayOuter = 6.dp.toPx()
@@ -316,7 +615,9 @@ private fun DrawScope.drawNetwork(
     if (style == MapStyle.Geographic) {
         val ordered = model.lines.sortedBy { if (it.isBusway) 0 else 1 }
         ordered.forEach { line ->
-            val pts = model.geoLines[line.id].orEmpty().map(toScreen)
+            val world = model.geoLines[line.id].orEmpty()
+            if (!polylineIntersects(world, visible)) return@forEach
+            val pts = world.map(toScreen)
             when {
                 line.isBusway -> drawPolyline(pts, ink, buswayW, dash)
                 line.isSubway -> drawPolyline(pts, ink, subwayOuter)
@@ -324,7 +625,9 @@ private fun DrawScope.drawNetwork(
             }
         }
         model.lines.filter { it.isSubway }.forEach { line ->
-            drawPolyline(model.geoLines[line.id].orEmpty().map(toScreen), paper, subwayInner)
+            val world = model.geoLines[line.id].orEmpty()
+            if (!polylineIntersects(world, visible)) return@forEach
+            drawPolyline(world.map(toScreen), paper, subwayInner)
         }
         return
     }
@@ -390,6 +693,7 @@ private fun DrawScope.drawTerminusBullets(
     }
 }
 
+/** Returns true when a label was drawn (false if clipped or collision-skipped). */
 private fun DrawScope.placeLabel(
     measurer: TextMeasurer,
     text: String,
@@ -401,8 +705,8 @@ private fun DrawScope.placeLabel(
     placed: MutableList<Rect>,
     force: Boolean = false,
     preferBelow: Boolean = false,
-) {
-    if (anchor.x < -100 || anchor.y < -40 || anchor.x > size.width + 100 || anchor.y > size.height + 40) return
+): Boolean {
+    if (anchor.x < -100 || anchor.y < -40 || anchor.x > size.width + 100 || anchor.y > size.height + 40) return false
     val layout = measurer.measure(text, style.copy(color = color))
     val w = layout.size.width.toFloat()
     val h = layout.size.height.toFloat()
@@ -414,11 +718,12 @@ private fun DrawScope.placeLabel(
     fun onScreen(r: Rect) = r.left >= 0 && r.top >= 0 && r.right <= size.width && r.bottom <= size.height
     fun clashes(r: Rect) = placed.count { it.overlaps(r) }
     val spot = candidates.firstOrNull { tl -> Rect(tl, Size(w, h)).let { onScreen(it) && clashes(it) == 0 } }
-        ?: if (force) candidates.minBy { tl -> Rect(tl, Size(w, h)).let { clashes(it) + if (onScreen(it)) 0 else 100 } } else return
+        ?: if (force) candidates.minBy { tl -> Rect(tl, Size(w, h)).let { clashes(it) + if (onScreen(it)) 0 else 100 } } else return false
     val rect = Rect(spot, Size(w, h))
     placed += rect
     drawRect(paper.copy(alpha = 0.8f), rect.topLeft, rect.size)
     drawText(layout, topLeft = spot)
+    return true
 }
 
 private val LEGEND = listOf("Subway", "Light rail", "Busway")

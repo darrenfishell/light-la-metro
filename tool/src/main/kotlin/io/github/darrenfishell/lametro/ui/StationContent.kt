@@ -30,7 +30,7 @@ import io.github.darrenfishell.lametro.data.StationView
 import io.github.darrenfishell.lametro.data.TrackView
 import io.github.darrenfishell.lametro.data.TransferHint
 import io.github.darrenfishell.lametro.data.formatClock
-import io.github.darrenfishell.lametro.data.minutesUntil
+import io.github.darrenfishell.lametro.data.relativeArrivalLabel
 import java.time.Instant
 
 @Composable
@@ -114,11 +114,20 @@ private fun DepartureLine(row: DepartureRow, now: Instant) {
             LightText(row.destination, LightTextVariant.Detail, maxLines = 1, overflow = TextOverflow.Ellipsis)
             row.via?.let { LightText("via $it", LightTextVariant.Superfine, lighten = true, maxLines = 1) }
         }
-        if (row.live) {
-            val minutes = minutesUntil(row.epochSeconds, now)
-            LightText(if (minutes < 1) "now" else "$minutes min", LightTextVariant.Detail)
-        } else {
-            LightText(formatClock(row.epochSeconds), LightTextVariant.Detail, lighten = true)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LightText(
+                formatClock(row.epochSeconds),
+                LightTextVariant.Detail,
+                lighten = !row.live,
+            )
+            LightText(
+                relativeArrivalLabel(row.epochSeconds, now),
+                LightTextVariant.Detail,
+                lighten = true,
+            )
         }
     }
 }

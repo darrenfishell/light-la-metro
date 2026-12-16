@@ -95,3 +95,9 @@ private fun scheduledRows(index: MetroIndex, service: Service, now: Instant): Li
     }
 
 fun minutesUntil(epochSeconds: Long, now: Instant): Long = ((epochSeconds - now.epochSecond) / 60).coerceAtLeast(0)
+
+/** Relative arrival shown next to the clock time: `(+12)` or `<1 min`. */
+fun relativeArrivalLabel(epochSeconds: Long, now: Instant): String {
+    val minutes = minutesUntil(epochSeconds, now)
+    return if (minutes < 1) "<1 min" else "(+$minutes)"
+}

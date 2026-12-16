@@ -17,6 +17,7 @@ import com.thelightphone.sdk.shared.LightConstants
 import com.thelightphone.sdk.shared.LightResult
 import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.LightServiceMethod.RequestPermissionComponent.PERMISSION_NAME_KEY
+import com.thelightphone.sdk.shared.LightServiceMethod.RequestPermissionComponent.REQUESTER_PACKAGE_KEY
 import com.thelightphone.sdk.shared.error
 import com.thelightphone.sdk.shared.getOrElse
 import com.thelightphone.sdk.shared.getOrNull
@@ -223,8 +224,13 @@ class PermissionRequestLauncher internal constructor(
             }
             val componentName = ComponentName.unflattenFromString(result.componentName)
             // we don't actually care about result, going to recheck through the server anyways
+            // Pass package explicitly: getCallingPackage() is null on some API 34 paths and the
+            // permission activity used to finish immediately, which looked like a crash.
             activity.startActivityForResult(
-                Intent().setComponent(componentName).putExtra(PERMISSION_NAME_KEY, permission),
+                Intent()
+                    .setComponent(componentName)
+                    .putExtra(PERMISSION_NAME_KEY, permission)
+                    .putExtra(REQUESTER_PACKAGE_KEY, activity.packageName),
                 10101
             )
         }
