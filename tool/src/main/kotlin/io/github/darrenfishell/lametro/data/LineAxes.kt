@@ -29,7 +29,61 @@ data class LineLayout(val stations: List<Station>, val sections: List<AxisSectio
         }
         return LineLayout(stations.reversed(), newSections)
     }
+
+    /**
+     * Stations from [stationId] toward the bottom of this layout (inclusive).
+     * Used after a station search so flip still reads the other way from that point.
+     */
+    fun startingAt(stationId: String?): LineLayout {
+        if (stationId == null) return this
+        val start = stations.indexOfFirst { it.id == stationId }
+        if (start <= 0) return this
+        val rest = stations.drop(start)
+        val newSections = mutableListOf<AxisSection>()
+        sections.forEachIndexed { si, section ->
+            val pivot = pivotIndex(si)
+            val lastOwned = pivot ?: stations.lastIndex
+            if (start > lastOwned) return@forEachIndexed
+            // A shared bend station belongs to the next stretch as its top end.
+            if (pivot != null && start == pivot && si < sections.lastIndex) return@forEachIndexed
+            val endsAt = section.endsAt?.takeIf { name ->
+                stations.indexOfFirst { it.name == name } > start
+            }
+            newSections += AxisSection(section.top, section.bottom, endsAt)
+        }
+        val cleaned = when {
+            newSections.isEmpty() -> listOf(sections.last().copy(endsAt = null))
+            else -> newSections.mapIndexed { i, s ->
+                if (i == newSections.lastIndex) s.copy(endsAt = null) else s
+            }
+        }
+        return LineLayout(rest, cleaned)
+    }
 }
+
+/**
+ * Stations on [stations] matching [query] as whitespace-separated wildcards (each token must
+ * appear somewhere in the name). Ranked starts-with, then word-prefix, then contains.
+ */
+fun matchStationsWildcard(query: String, stations: List<Station>): List<Station> {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return stations
+    return stations.mapNotNull { station ->
+        val name = station.name.lowercase()
+        if (tokens.any { it !in name }) return@mapNotNull null
+        val first = tokens.first()
+        val rank = when {
+            name.startsWith(first) -> 0
+            name.split(Regex("[^a-z0-9]+")).any { it.startsWith(first) } -> 1
+            else -> 2
+        }
+        rank to station
+    }.sortedWith(compareBy({ it.first }, { it.second.name })).map { it.second }
+}
+
+/** Best station on [stations] for a typed [query], or null if nothing matches. */
+fun matchStationQuery(query: String, stations: List<Station>): Station? =
+    matchStationsWildcard(query, stations).firstOrNull()
 
 /**
  * Hand-maintained compass orientation per line. Lists always put the north or east end on top.

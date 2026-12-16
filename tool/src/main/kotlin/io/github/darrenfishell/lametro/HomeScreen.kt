@@ -1,12 +1,19 @@
 package io.github.darrenfishell.lametro
 
 import android.Manifest
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -17,6 +24,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.SealedLightActivity
@@ -26,6 +35,7 @@ import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.asKotlinResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
+import com.thelightphone.sdk.ui.LightIcon
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
@@ -35,12 +45,17 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.lightClickable
+import io.github.darrenfishell.lametro.data.Line
+import io.github.darrenfishell.lametro.data.MetroIndex
 import io.github.darrenfishell.lametro.data.buildStationView
 import io.github.darrenfishell.lametro.ui.AlertsContent
 import io.github.darrenfishell.lametro.ui.LandingContent
 import io.github.darrenfishell.lametro.ui.NearbyStation
 import io.github.darrenfishell.lametro.ui.MetroMap
 import io.github.darrenfishell.lametro.ui.StationContent
+import io.github.darrenfishell.lametro.ui.rememberAntennaPainter
+import io.github.darrenfishell.lametro.ui.rememberFitExtentsPainter
 
 @InitialScreen
 class HomeScreen(sealedActivity: SealedLightActivity) :
@@ -56,6 +71,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
     override fun willShow() {
         resumeCount++
+        viewModel.reloadPrefs()
     }
 
     @Composable
@@ -110,10 +126,23 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         }
     }
 
+    private fun openLine(index: MetroIndex, line: Line, state: HomeUiState) {
+        navigateTo({
+            LineStationsScreen(
+                it,
+                index,
+                line,
+                state.myLocation,
+                favoriteLines = state.favoriteLines,
+                onToggleFavorite = viewModel::toggleFavoriteLine,
+            )
+        }) { id -> viewModel.selectStation(id) }
+    }
+
     @Composable
     private fun androidx.compose.foundation.layout.ColumnScope.HomeMode(state: HomeUiState, onAntenna: () -> Unit) {
         val index = state.index
-        LightTopBar(center = LightTopBarCenter.Text("LA Metro"))
+        HomeTitleBar(locationOn = state.locationOn, onAntenna = onAntenna)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 state.loadError != null -> Centered(state.loadError)
@@ -125,15 +154,13 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     nearby = state.nearest?.let { n -> index.station(n.stationId)?.let { NearbyStation(it, n.meters) } },
                     allLines = state.allLines,
                     lastViewed = state.stationId?.let { index.station(it) },
-                    onAntenna = onAntenna,
-                    onLine = { line ->
-                        navigateTo({ LineStationsScreen(it, index, line, state.myLocation) }) { id -> viewModel.selectStation(id) }
-                    },
+                    onLine = { line -> openLine(index, line, state) },
                     onStation = { station ->
                         viewModel.selectStation(station.id, if (station.id == state.nearest?.stationId) "Nearest to you" else "")
                     },
                     onMap = { viewModel.setMode(Mode.Map) },
                     onAllLines = viewModel::setAllLines,
+                    favoriteLines = index.lines.filter { it.id in state.favoriteLines }.sortedBy { it.isBusway },
                 )
             }
         }
@@ -183,30 +210,50 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
     @Composable
     private fun androidx.compose.foundation.layout.ColumnScope.MapMode(state: HomeUiState) {
-        var recenter by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
-        LightTopBar(
-            leftButton = LightBarButton.LightIcon(LightIcons.LIST, onClick = { openPicker(state) }, contentDescription = "Station list"),
-            center = LightTopBarCenter.TwoLineDetail(
-                line1 = if (state.mapStyle == MapStyle.Diagram) "Diagram" else "Geographic",
-                line2 = "Tap to switch view",
-                onClick = viewModel::toggleMapStyle,
-            ),
-            rightButton = LightBarButton.LightIcon(LightIcons.CROSSHAIR, onClick = { recenter++ }, contentDescription = "Recenter map"),
+        var centerOnMe by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+        var fitAll by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+        val hasFavorites = state.favoriteLines.isNotEmpty()
+        val showingFavorites = hasFavorites && !state.mapShowAllLines
+        val geographic = state.mapStyle == MapStyle.Geographic
+        val hasLocation = state.myLocation != null
+        MapTitleBar(
+            title = buildString {
+                append(if (geographic) "Geographic" else "Diagram")
+                if (hasFavorites) {
+                    append(" | ")
+                    append(if (showingFavorites) "Favorites" else "All lines")
+                }
+            },
+            onStationList = { openPicker(state) },
         )
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            val index = state.index
-            if (index == null) {
-                Centered("Loading map…")
-            } else {
-                MetroMap(
-                    index = index,
-                    style = state.mapStyle,
-                    selectedId = state.stationId,
-                    myLocation = state.myLocation,
-                    recenterSignal = recenter,
-                    onStationTap = { viewModel.selectStation(it, "From the map") },
-                    modifier = Modifier.fillMaxSize(),
-                )
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            MapIconRail(
+                geographic = geographic,
+                hasFavorites = hasFavorites,
+                showingFavorites = showingFavorites,
+                hasLocation = hasLocation,
+                onToggleStyle = viewModel::toggleMapStyle,
+                onToggleFavorites = { viewModel.setMapShowAllLines(showingFavorites) },
+                onCenterOnMe = { centerOnMe++ },
+                onFitAll = { fitAll++ },
+            )
+            Box(Modifier.weight(1f).fillMaxSize()) {
+                val index = state.index
+                if (index == null) {
+                    Centered("Loading map…")
+                } else {
+                    MetroMap(
+                        index = index,
+                        style = state.mapStyle,
+                        selectedId = state.stationId,
+                        myLocation = state.myLocation,
+                        centerOnMeSignal = centerOnMe,
+                        fitAllSignal = fitAll,
+                        onStationTap = { viewModel.selectStation(it, "From the map") },
+                        visibleLineIds = viewModel.visibleMapLineIds(),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
@@ -232,6 +279,136 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HomeTitleBar(locationOn: Boolean, onAntenna: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(3f.gridUnitsAsDp())
+            .padding(horizontal = 1f.gridUnitsAsDp()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        LightText("LA Metro", LightTextVariant.Fine)
+        Image(
+            painter = rememberAntennaPainter(locationOn),
+            contentDescription = if (locationOn) "Location on" else "Location off",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .padding(start = 10.dp)
+                .size(2f.gridUnitsAsDp())
+                .lightClickable(
+                    onClickLabel = if (locationOn) "Turn location off" else "Turn location on",
+                    onClick = onAntenna,
+                )
+                .padding(6.dp),
+        )
+    }
+}
+
+@Composable
+private fun MapTitleBar(
+    title: String,
+    onStationList: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(3f.gridUnitsAsDp())
+            .padding(horizontal = 1f.gridUnitsAsDp()),
+    ) {
+        LightIcon(
+            LightIcons.LIST,
+            size = 1.8f,
+            contentDescription = "Station list",
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .lightClickable(onClickLabel = "Station list", onClick = onStationList)
+                .padding(8.dp),
+        )
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            LightText(title, LightTextVariant.Fine)
+        }
+    }
+}
+
+@Composable
+private fun MapIconRail(
+    geographic: Boolean,
+    hasFavorites: Boolean,
+    showingFavorites: Boolean,
+    hasLocation: Boolean,
+    onToggleStyle: () -> Unit,
+    onToggleFavorites: () -> Unit,
+    onCenterOnMe: () -> Unit,
+    onFitAll: () -> Unit,
+) {
+    // Same hit target + size chain as LightIcon (clickable → padding → size), centered in the rail.
+    fun railModifier(
+        enabled: Boolean = true,
+        onClickLabel: String,
+        onClick: () -> Unit,
+    ) = Modifier
+        .lightClickable(enabled = enabled, onClickLabel = onClickLabel, onClick = onClick)
+        .padding(8.dp)
+
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .padding(start = 1f.gridUnitsAsDp())
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        // Style icon shows the target view.
+        LightIcon(
+            if (geographic) LightIcons.DIRECTIONS_SUBWAY else LightIcons.MAP,
+            size = 1.8f,
+            contentDescription = if (geographic) "Switch to diagram" else "Switch to geographic",
+            modifier = railModifier(
+                onClickLabel = if (geographic) "Switch to diagram" else "Switch to geographic",
+                onClick = onToggleStyle,
+            ),
+        )
+        if (hasFavorites) {
+            // Star shows current filter: filled = favorites, outline = all lines.
+            LightIcon(
+                if (showingFavorites) LightIcons.STAR else LightIcons.STAR_OUTLINE,
+                size = 1.8f,
+                contentDescription = if (showingFavorites) "Favorites, tap for all lines" else "All lines, tap for favorites",
+                modifier = railModifier(
+                    onClickLabel = if (showingFavorites) "Show all lines" else "Show favorite lines",
+                    onClick = onToggleFavorites,
+                ),
+            )
+        }
+        // Crosshair: pan to the user, keep zoom. Disabled feel when antenna has no fix yet.
+        LightIcon(
+            LightIcons.CROSSHAIR,
+            size = 1.8f,
+            contentDescription = if (hasLocation) {
+                "Center on my location"
+            } else {
+                "Center on my location (turn antenna on)"
+            },
+            modifier = railModifier(
+                enabled = hasLocation,
+                onClickLabel = "Center on my location",
+                onClick = onCenterOnMe,
+            ),
+        )
+        // Fit extents: same LightIcon size/tint treatment so it shares the rail axis.
+        val fitLabel = if (showingFavorites) "Show all favorite lines" else "Show entire network"
+        Icon(
+            painter = rememberFitExtentsPainter(),
+            contentDescription = fitLabel,
+            tint = LightThemeTokens.colors.content,
+            modifier = railModifier(onClickLabel = fitLabel, onClick = onFitAll)
+                .size(1.8f.gridUnitsAsDp()),
+        )
     }
 }
 

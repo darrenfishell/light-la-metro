@@ -5,6 +5,8 @@ build/
 !**/src/test/**/build/
 local.properties
 local/
+# Tool Manager Developer Keys upload (SHA-256 of signing cert, no colons)
+local/developer-key.txt
 
 ### IntelliJ IDEA ###
 .idea/

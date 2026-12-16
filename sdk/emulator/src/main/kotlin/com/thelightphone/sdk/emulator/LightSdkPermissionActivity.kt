@@ -47,14 +47,20 @@ class LightSdkPermissionActivity : ComponentActivity() {
             finish()
         }
 
-        val requester = callingPackage ?: return exit("Calling package was null, exiting")
+        val permission =
+            intent.getStringExtra(LightServiceMethod.RequestPermissionComponent.PERMISSION_NAME_KEY)
+                ?: return exit("Missing permission extra, exiting")
+        // Prefer getCallingPackage() (set by startActivityForResult). Fall back to the explicit
+        // extra and android.intent.extra.REFERRER — on API 34 the calling package is sometimes null
+        // even for for-result launches, which used to finish this screen immediately.
+        val requester = callingPackage
+            ?: intent.getStringExtra(LightServiceMethod.RequestPermissionComponent.REQUESTER_PACKAGE_KEY)
+            ?: referrer?.takeIf { it.scheme == "android-app" }?.host
+            ?: return exit("Calling package was null, exiting")
         val requesterUid = packageManager.getPackageUid(
             requester,
             PackageManager.PackageInfoFlags.of(0)
         )
-        val permission =
-            intent.getStringExtra(LightServiceMethod.RequestPermissionComponent.PERMISSION_NAME_KEY)
-                ?: return exit("Missing permission extra, exiting")
 
         val permissionAllowed = LightSdkServer.androidPermissionAllowed(requesterUid, permission)
         if (!permissionAllowed) {

@@ -108,6 +108,8 @@ sealed interface LightServiceMethod<TRequest, TResponse> {
 
     object RequestPermissionComponent : LightServiceMethod<Unit, RequestPermissionComponent.Response> {
         const val PERMISSION_NAME_KEY = "PermissionName"
+        /** Package of the tool asking for the permission (fallback when [Activity.getCallingPackage] is null). */
+        const val REQUESTER_PACKAGE_KEY = "RequesterPackage"
         override val id = "RequestPermissionComponent"
         override val requestSerializer = serializer<Unit>()
         override val responseSerializer = serializer<Response>()

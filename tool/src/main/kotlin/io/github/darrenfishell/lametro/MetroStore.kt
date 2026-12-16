@@ -30,13 +30,30 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
     private val lastKey = stringPreferencesKey("last_station")
     private val mapStyleKey = stringPreferencesKey("map_style")
     private val locationOnKey = booleanPreferencesKey("location_on")
+    private val favoriteLinesKey = stringSetPreferencesKey("favorite_lines")
+    private val mapShowAllLinesKey = booleanPreferencesKey("map_show_all_lines")
 
-    data class Snapshot(val saved: Set<String>, val lastStation: String?, val mapStyle: String?, val locationOn: Boolean)
+    data class Snapshot(
+        val saved: Set<String>,
+        val lastStation: String?,
+        val mapStyle: String?,
+        val locationOn: Boolean,
+        val favoriteLines: Set<String>,
+        /** When true (and favorites exist), the map draws every line instead of only favorites. */
+        val mapShowAllLines: Boolean,
+    )
 
     suspend fun read(): Snapshot {
         val prefs = dataStore.data.first()
         // Antenna is opt-in: unset means off, so a granted permission alone does not turn locating on.
-        return Snapshot(prefs[savedKey].orEmpty(), prefs[lastKey], prefs[mapStyleKey], prefs[locationOnKey] == true)
+        return Snapshot(
+            saved = prefs[savedKey].orEmpty(),
+            lastStation = prefs[lastKey],
+            mapStyle = prefs[mapStyleKey],
+            locationOn = prefs[locationOnKey] == true,
+            favoriteLines = prefs[favoriteLinesKey].orEmpty(),
+            mapShowAllLines = prefs[mapShowAllLinesKey] == true,
+        )
     }
 
     suspend fun setSaved(ids: Set<String>) = dataStore.edit { it[savedKey] = ids }
@@ -44,4 +61,8 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
     suspend fun setMapStyle(style: String) = dataStore.edit { it[mapStyleKey] = style }
 
     suspend fun setLocationOn(on: Boolean) = dataStore.edit { it[locationOnKey] = on }
+
+    suspend fun setFavoriteLines(ids: Set<String>) = dataStore.edit { it[favoriteLinesKey] = ids }
+
+    suspend fun setMapShowAllLines(showAll: Boolean) = dataStore.edit { it[mapShowAllLinesKey] = showAll }
 }

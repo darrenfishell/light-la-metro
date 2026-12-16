@@ -50,6 +50,10 @@ data class HomeUiState(
     /** Show every line on the landing page even when a nearest station could narrow them down. */
     val allLines: Boolean = false,
     val saved: Set<String> = emptySet(),
+    /** Line ids starred from a line’s station list; empty means no map filter. */
+    val favoriteLines: Set<String> = emptySet(),
+    /** When favorites exist, false = map shows only favorites; true = full network. */
+    val mapShowAllLines: Boolean = false,
     val snapshot: TripSnapshot? = null,
     val liveState: FetchState = FetchState.Idle,
     val mapStyle: MapStyle = MapStyle.Diagram,
@@ -74,6 +78,8 @@ class HomeViewModel(
     private var locationWanted = false
     private var prefsLoaded = false
     private var locateJob: Job? = null
+    /** Renews [RequestLocationUpdates] while the antenna is on (SDK ~30s lease). */
+    private var locationLeaseJob: Job? = null
     private var tickJob: Job? = null
     private var liveJob: Job? = null
 
@@ -88,6 +94,8 @@ class HomeViewModel(
                 it.copy(
                     index = index,
                     saved = saved.saved,
+                    favoriteLines = saved.favoriteLines,
+                    mapShowAllLines = saved.mapShowAllLines,
                     mapStyle = if (saved.mapStyle == MapStyle.Geographic.name) MapStyle.Geographic else MapStyle.Diagram,
                     stationId = it.stationId ?: saved.lastStation?.takeIf { id -> index.station(id) != null },
                     stationReason = if (saved.lastStation != null) "Last viewed" else it.stationReason,
@@ -96,6 +104,20 @@ class HomeViewModel(
             locationWanted = saved.locationOn
             prefsLoaded = true
             syncLocation()
+        }
+    }
+
+    /** Re-read prefs after nested screens (e.g. starring a line) may have changed them. */
+    fun reloadPrefs() {
+        viewModelScope.launch {
+            val saved = prefs.read()
+            _state.update {
+                it.copy(
+                    saved = saved.saved,
+                    favoriteLines = saved.favoriteLines,
+                    mapShowAllLines = saved.mapShowAllLines,
+                )
+            }
         }
     }
 
@@ -127,6 +149,10 @@ class HomeViewModel(
     fun setLocationWanted(wanted: Boolean) {
         locationWanted = wanted
         viewModelScope.launch { prefs.setLocationOn(wanted) }
+        if (wanted) {
+            // Fresh locate each time the user turns the antenna on (failed passes used to stick).
+            stopLocationSession(clearState = true)
+        }
         syncLocation()
     }
 
@@ -135,16 +161,62 @@ class HomeViewModel(
         if (!prefsLoaded) return
         val wanted = permissionGranted && locationWanted
         if (!wanted) {
-            locateJob?.cancel()
-            locateJob = null
-            _state.update { it.copy(locationOn = false, locating = false, myLocation = null, nearest = null) }
+            stopLocationSession(clearState = true)
             return
         }
-        if (_state.value.locationOn) return
-        _state.update { it.copy(locationOn = true, locating = true) }
+        // Already have a fix, or a locate pass in flight — don't restart.
+        if (locateJob?.isActive == true) return
+        if (_state.value.locationOn && _state.value.myLocation != null) return
+        startLocationSession()
+    }
+
+    private fun stopLocationSession(clearState: Boolean) {
+        locateJob?.cancel()
+        locateJob = null
+        locationLeaseJob?.cancel()
+        locationLeaseJob = null
+        viewModelScope.launch(NonCancellable) {
+            callRemoteServiceMethod(LightServiceMethod.ReleaseLocationUpdates, Unit)
+        }
+        if (clearState) {
+            _state.update { it.copy(locationOn = false, locating = false, myLocation = null, nearest = null) }
+        }
+    }
+
+    /**
+     * Matches the SDK / ui-demo pattern: hold a [RequestLocationUpdates] lease while the antenna
+     * is on, poll [GetCurrentLocation] only until we get a fresh fix (not a pre-lease cache),
+     * then stop polling. Falls back to [GetDefaultLocation] if GPS never arrives.
+     */
+    private fun startLocationSession() {
+        stopLocationSession(clearState = false)
+        _state.update { it.copy(locationOn = true, locating = true, myLocation = null, nearest = null) }
+        val sessionStartMs = System.currentTimeMillis()
+        locationLeaseJob = viewModelScope.launch {
+            while (isActive) {
+                callRemoteServiceMethod(LightServiceMethod.RequestLocationUpdates, Unit)
+                delay(20.seconds)
+            }
+        }
         locateJob = viewModelScope.launch {
             val index = awaitIndex()
-            val fix = currentFix()
+            // Immediate attempt, then every 2s (same cadence as ui-demo) — few times only.
+            var fix: LatLon? = null
+            for (attempt in 0 until 5) {
+                if (attempt > 0) delay(2.seconds)
+                val r = callRemoteServiceMethod(LightServiceMethod.GetCurrentLocation, Unit).getOrNull()
+                if (isFreshCurrentFix(r, sessionStartMs)) {
+                    fix = LatLon(r!!.latitude!!, r.longitude!!)
+                    break
+                }
+            }
+            if (fix == null) {
+                val fallback = callRemoteServiceMethod(LightServiceMethod.GetDefaultLocation, Unit).getOrNull()
+                if (fallback?.latitude != null && fallback.longitude != null) {
+                    fix = LatLon(fallback.latitude!!, fallback.longitude!!)
+                }
+            }
+            if (!isActive) return@launch
             val nearest = fix?.let { index.nearest(it.lat, it.lon).firstOrNull() }
             _state.update {
                 it.copy(
@@ -156,26 +228,18 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun currentFix(): LatLon? {
-        val lease = viewModelScope.launch {
-            while (isActive) {
-                callRemoteServiceMethod(LightServiceMethod.RequestLocationUpdates, Unit)
-                delay(25.seconds)
-            }
-        }
-        try {
-            repeat(8) {
-                val r = callRemoteServiceMethod(LightServiceMethod.GetCurrentLocation, Unit).getOrNull()
-                if (r?.latitude != null && r.longitude != null) return LatLon(r.latitude!!, r.longitude!!)
-                delay(750)
-            }
-            return null
-        } finally {
-            lease.cancel()
-            withContext(NonCancellable) {
-                callRemoteServiceMethod(LightServiceMethod.ReleaseLocationUpdates, Unit)
-            }
-        }
+    /**
+     * ui-demo requires lat/lon plus accuracy and timestamp. We also reject fixes older than this
+     * antenna session so a stale LightOS cache cannot win after toggling the antenna off and on.
+     */
+    private fun isFreshCurrentFix(
+        r: LightServiceMethod.GetCurrentLocation.Response?,
+        sessionStartMs: Long,
+    ): Boolean {
+        if (r?.latitude == null || r.longitude == null) return false
+        if (r.accuracyMeters == null || r.timestampMs == null) return false
+        // Allow a small clock skew; anything clearly from before this enable is stale.
+        return r.timestampMs!! >= sessionStartMs - 5_000L
     }
 
     private suspend fun awaitIndex(): MetroIndex {
@@ -224,6 +288,24 @@ class HomeViewModel(
         viewModelScope.launch { prefs.setSaved(next) }
     }
 
+    fun toggleFavoriteLine(lineId: String) {
+        val next = _state.value.favoriteLines.let { if (lineId in it) it - lineId else it + lineId }
+        _state.update { it.copy(favoriteLines = next) }
+        viewModelScope.launch { prefs.setFavoriteLines(next) }
+    }
+
+    fun setMapShowAllLines(showAll: Boolean) {
+        _state.update { it.copy(mapShowAllLines = showAll) }
+        viewModelScope.launch { prefs.setMapShowAllLines(showAll) }
+    }
+
+    /** Line ids the map should draw; null means every line. */
+    fun visibleMapLineIds(): Set<String>? {
+        val fav = _state.value.favoriteLines
+        if (fav.isEmpty() || _state.value.mapShowAllLines) return null
+        return fav
+    }
+
     fun refreshLive() {
         if (liveJob?.isActive == true) return
         liveJob = viewModelScope.launch(Dispatchers.IO) {
@@ -258,6 +340,7 @@ class HomeViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        stopLocationSession(clearState = false)
         live.close()
     }
 }

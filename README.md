@@ -26,11 +26,12 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home 
 adb shell am start -n io.github.darrenfishell.lametro/com.thelightphone.sdk.LightActivity
 ```
 
-Location is opt-in from the antenna on Home. After tapping it and accepting the permission prompt, give the emulator a fix (this one is 7th Street / Metro Center):
+Location is opt-in from the antenna on Home. After tapping it and accepting the permission prompt, give the emulator a fix (this one is 7th Street / Metro Center). Forward the emulator’s HTTP port first; `/location/current` only sticks while the tool is actively locating (antenna on). Set a default too so a later antenna tap still has something to use:
 
 ```sh
 adb forward tcp:8090 tcp:8090
-curl -X POST "http://localhost:8090/location/current?latitude=34.0486&longitude=-118.2587&accuracy=10"
+curl -X POST "http://localhost:8090/location/default?latitude=34.0486&longitude=-118.2587"
+curl -X POST "http://localhost:8090/location/current?latitude=34.0486&longitude=-118.2587&accuracyMeters=10"
 ```
 
 Without a fix the line list stays complete; tap a letter to start from that line.

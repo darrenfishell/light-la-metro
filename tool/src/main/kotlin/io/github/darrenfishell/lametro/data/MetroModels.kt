@@ -93,7 +93,7 @@ data class Road(val label: String? = null, val points: List<List<Double>>, val k
 
 /**
  * Stable place types for the geographic map. [kind] drives which zoom level shows the label
- * (airport/stadium/university/landmark early; hospital/museum mid; park/shopping deep).
+ * (a few overview anchors at fit; airport/stadium/university after zoom-in; park/shopping deep).
  */
 @Serializable
 data class Landmark(
