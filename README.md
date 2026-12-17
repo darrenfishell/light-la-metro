@@ -4,15 +4,15 @@ A Light Phone III tool for riding LA Metro rail and the G and J busways. It is b
 
 - **Home**: pick a line (letter icons down the left, antenna above them) or open the map. Location stays off until you tap the antenna; with a fix, Home suggests the nearest station and narrows the icons to the lines that stop there.
 - **Line**: stations top to bottom with compass captions (north/south or east/west). Flip the list with the reverse icon in the top bar. With location on, the nearest stop on that line is marked. The A Line turns at Union — east/west above, north/south below.
-- **Station**: platforms listed by level, each track shows where it goes ("toward Pico"), and the next trains show live minutes when Metro reports them, or scheduled times otherwise. Transfers say whether to go up or down.
+- **Station**: platforms listed by level, each track shows where it goes ("toward Pico"), and the next trains from the bundled schedule. Transfers say whether to go up or down.
 - **Map**: a schematic diagram of the system, or a geographic map with coastline, OSM roads and stable places (airports, campuses, hospitals, parks…). Pinch or double-tap to zoom; streets and places densify as you zoom in.
-- **Service**: trains running, canceled trips and skipped stops per rail line, from Metro's live feed, plus how current the bundled schedule is.
+- **Service**: how current the bundled schedule is, plus about / privacy.
 
 | Home | Nearby | A Line · east | A Line · Union | Station | Map |
 | --- | --- | --- | --- | --- | --- |
 | ![](docs/screens/home.png) | ![](docs/screens/home-nearby.png) | ![](docs/screens/line-a-east.png) | ![](docs/screens/line-a-union.png) | ![](docs/screens/station-7th-metro-center.png) | ![](docs/screens/map-diagram-zoomed.png) |
 
-Stations, schedules and map geometry are bundled in `tool/src/main/assets/metro.json`, so the tool works without a connection. Live data comes from `api.metro.net`: one short read of the rail trip-updates WebSocket when you open a station or tap refresh, never in the background. Your location never leaves the phone.
+Stations, schedules and map geometry are bundled in `tool/src/main/assets/metro.json`, so the tool works without a connection. This release shows scheduled arrivals only (no live network queries). Your location never leaves the phone.
 
 ## Run it in the LightOS emulator
 
@@ -44,7 +44,7 @@ Without a fix the line list stays complete; tap a letter to start from that line
 ./gradlew :tool:check -DlightSdk.allowAltServerPackage=true   # lint, SDK source rules, unit tests
 ```
 
-The unit tests cover station layouts (single line, shared trunk, split, crossing with transfers), the A Line compass turn at Union, the schedule clock, and live parsing against recorded Metro messages in `tool/src/test/resources`.
+The unit tests cover station layouts (single line, shared trunk, split, crossing with transfers), the A Line compass turn at Union, and the schedule clock.
 
 ## Refreshing the Metro data
 
@@ -62,8 +62,7 @@ The bus GTFS feed has an end date (shown on the Service screen), so the busway s
 
 ## Known limits
 
-- No live bus arrivals yet; the G and J busways show scheduled times.
-- Metro's `canceled_service_summary` endpoint has been frozen since October 2022, so the tool only shows it if it becomes current again. Canceled trips come from the live rail feed instead.
+- No live arrivals yet; rail and busway stations show scheduled times from the bundled GTFS.
 - Transfer levels are hand-entered and unverified.
 
 ---

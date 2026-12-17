@@ -314,7 +314,11 @@ fun MetroMap(
         trackedModel = next
     }
 
-    /** Pan so [myLocation] is centered; keep the current zoom. */
+    /**
+     * Center on [myLocation]. Keeps the current zoom when already zoomed in enough to pan;
+     * if the network still fits the screen (fit zoom), zoom in first — otherwise
+     * [clampCenter] snaps back to the network midpoint and the crosshair looks broken.
+     */
     fun centerOnMyLocation(size: Size) {
         if (size.width <= 0f) return
         val loc = myLocation ?: return
@@ -327,16 +331,18 @@ fun MetroMap(
             model.world.getValue(nearest.id)
         }
         val minScale = fitScaleFor(size)
-        if (scale <= 0f) {
-            // First paint edge case — establish a readable zoom near the user.
-            val target = (minScale * 4f).coerceIn(minScale, minScale * 14f)
-            scale = target
-            fitScale = minScale
-            center = clampCenter(anchor, target, size)
+        fitScale = minScale
+        // Content fits the viewport when bounds <= size/scale on an axis; pan is then a no-op.
+        val canPanX = contentBounds.width > size.width / scale.coerceAtLeast(minScale)
+        val canPanY = contentBounds.height > size.height / scale.coerceAtLeast(minScale)
+        val needsLocalZoom = scale <= 0f || scale <= minScale * 1.05f || !canPanX || !canPanY
+        val targetScale = if (needsLocalZoom) {
+            (minScale * 4f).coerceIn(minScale * 1.5f, minScale * 14f)
         } else {
-            fitScale = minScale
-            center = clampCenter(anchor, scale, size)
+            scale
         }
+        scale = targetScale
+        center = clampCenter(anchor, targetScale, size)
         refreshCentroid()
     }
 

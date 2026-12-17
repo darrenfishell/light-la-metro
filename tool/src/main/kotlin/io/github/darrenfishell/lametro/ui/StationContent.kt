@@ -23,8 +23,6 @@ import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.gridUnitsAsDp
-import com.thelightphone.sdk.ui.lightClickable
-import io.github.darrenfishell.lametro.FetchState
 import io.github.darrenfishell.lametro.data.DepartureRow
 import io.github.darrenfishell.lametro.data.PlatformView
 import io.github.darrenfishell.lametro.data.StationView
@@ -38,9 +36,6 @@ import java.time.Instant
 fun StationContent(
     view: StationView,
     now: Instant,
-    liveState: FetchState,
-    liveAt: Instant?,
-    onRefresh: (() -> Unit)? = null,
 ) {
     LightScrollView(Modifier.fillMaxSize().padding(horizontal = 1f.gridUnitsAsDp())) {
         view.platforms.forEachIndexed { i, platform ->
@@ -52,34 +47,11 @@ fun StationContent(
         }
         Spacer(Modifier.height(0.6f.gridUnitsAsDp()))
         LightText(
-            statusLine(view, liveState, liveAt),
+            "Scheduled times",
             LightTextVariant.Superfine,
             lighten = true,
-            modifier = Modifier
-                .padding(bottom = 1f.gridUnitsAsDp())
-                .then(
-                    if (onRefresh != null) {
-                        Modifier.lightClickable(onClickLabel = "Refresh live arrivals", onClick = onRefresh)
-                    } else {
-                        Modifier
-                    },
-                ),
+            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
         )
-    }
-}
-
-internal fun statusLine(view: StationView, liveState: FetchState, liveAt: Instant?): String {
-    val buswayOnly = view.station.lines.all { it in BUSWAY_LINES }
-    return when {
-        buswayOnly -> "Busway · scheduled times (no live bus data yet)"
-        liveState == FetchState.Loading && liveAt == null -> "Getting live arrivals…"
-        // A failed refresh must not keep claiming "Live" just because an older snapshot exists.
-        liveState == FetchState.Failed && liveAt != null ->
-            "Live update failed · times as of ${formatClock(liveAt.epochSecond)}"
-        liveState == FetchState.Failed -> "Live data unavailable · showing scheduled times"
-        view.hasLive && liveAt != null -> "Live · as of ${formatClock(liveAt.epochSecond)}" +
-            if (liveState == FetchState.Loading) " · updating…" else ""
-        else -> "No live trains reported here · showing scheduled times"
     }
 }
 
