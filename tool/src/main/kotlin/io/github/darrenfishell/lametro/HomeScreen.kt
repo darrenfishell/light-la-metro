@@ -104,7 +104,10 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         }
                     })
                     Mode.Station -> StationMode(state)
-                    Mode.Map -> MapMode(state)
+                    Mode.Map -> MapMode(state, onEnableLocation = {
+                        viewModel.setLocationWanted(true)
+                        if (!state.permissionGranted) permissionLauncher?.launch()
+                    })
                     Mode.Alerts -> AlertsMode(state)
                 }
                 // LightBottomBar allows at most three text items; Station is opened from Home, not a fourth tab.
@@ -154,9 +157,18 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     nearby = state.nearest?.let { n -> index.station(n.stationId)?.let { NearbyStation(it, n.meters) } },
                     allLines = state.allLines,
                     lastViewed = state.stationId?.let { index.station(it) },
+                    savedStations = state.saved.mapNotNull { index.station(it) }
+                        .sortedBy { it.name },
                     onLine = { line -> openLine(index, line, state) },
                     onStation = { station ->
-                        viewModel.selectStation(station.id, if (station.id == state.nearest?.stationId) "Nearest to you" else "")
+                        viewModel.selectStation(
+                            station.id,
+                            when {
+                                station.id == state.nearest?.stationId -> "Nearest to you"
+                                station.id in state.saved -> "Saved"
+                                else -> ""
+                            },
+                        )
                     },
                     onMap = { viewModel.setMode(Mode.Map) },
                     onAllLines = viewModel::setAllLines,
@@ -205,17 +217,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 state.loadError != null -> Centered(state.loadError)
                 index == null || station == null -> Centered("Tap the title to choose a station.")
                 else -> {
-                    val view = remember(station, state.snapshot, state.now) {
-                        buildStationView(index, station, state.snapshot, state.now)
+                    val view = remember(station, state.now) {
+                        buildStationView(index, station, state.now)
                     }
                     androidx.compose.runtime.key(station.id) {
-                        StationContent(
-                            view,
-                            state.now,
-                            state.liveState,
-                            state.snapshot?.fetchedAt,
-                            onRefresh = viewModel::refreshLive,
-                        )
+                        StationContent(view, state.now)
                     }
                 }
             }
@@ -223,13 +229,24 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     }
 
     @Composable
-    private fun androidx.compose.foundation.layout.ColumnScope.MapMode(state: HomeUiState) {
+    private fun androidx.compose.foundation.layout.ColumnScope.MapMode(
+        state: HomeUiState,
+        onEnableLocation: () -> Unit,
+    ) {
         var centerOnMe by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
         var fitAll by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+        var pendingCenterOnMe by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
         val hasFavorites = state.favoriteLines.isNotEmpty()
         val showingFavorites = hasFavorites && !state.mapShowAllLines
         val geographic = state.mapStyle == MapStyle.Geographic
         val hasLocation = state.myLocation != null
+        // Crosshair with no fix yet: turn location on, then center once a fix arrives.
+        LaunchedEffect(hasLocation, state.myLocation) {
+            if (pendingCenterOnMe && hasLocation) {
+                pendingCenterOnMe = false
+                centerOnMe++
+            }
+        }
         MapTitleBar(
             title = buildString {
                 append(if (geographic) "Geographic" else "Diagram")
@@ -246,9 +263,17 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 hasFavorites = hasFavorites,
                 showingFavorites = showingFavorites,
                 hasLocation = hasLocation,
+                locating = state.locating,
                 onToggleStyle = viewModel::toggleMapStyle,
                 onToggleFavorites = { viewModel.setMapShowAllLines(showingFavorites) },
-                onCenterOnMe = { centerOnMe++ },
+                onCenterOnMe = {
+                    if (hasLocation) {
+                        centerOnMe++
+                    } else {
+                        pendingCenterOnMe = true
+                        onEnableLocation()
+                    }
+                },
                 onFitAll = { fitAll++ },
             )
             Box(Modifier.weight(1f).fillMaxSize()) {
@@ -276,7 +301,6 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     private fun androidx.compose.foundation.layout.ColumnScope.AlertsMode(state: HomeUiState) {
         LightTopBar(
             center = LightTopBarCenter.Text("Service"),
-            rightButton = LightBarButton.LightIcon(LightIcons.REFRESH, onClick = viewModel::refreshService, contentDescription = "Refresh service status"),
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val index = state.index
@@ -285,9 +309,6 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             } else {
                 AlertsContent(
                     index = index,
-                    snapshot = state.snapshot,
-                    liveState = state.liveState,
-                    summary = state.canceled,
                     now = state.now,
                     onAbout = { navigateTo(::AboutScreen) },
                 )
@@ -355,6 +376,7 @@ private fun MapIconRail(
     hasFavorites: Boolean,
     showingFavorites: Boolean,
     hasLocation: Boolean,
+    locating: Boolean,
     onToggleStyle: () -> Unit,
     onToggleFavorites: () -> Unit,
     onCenterOnMe: () -> Unit,
@@ -399,17 +421,17 @@ private fun MapIconRail(
                 ),
             )
         }
-        // Crosshair: pan to the user, keep zoom. Disabled feel when antenna has no fix yet.
+        // Crosshair: center on user (zooms in if at fit). Without a fix, enables location first.
         LightIcon(
             LightIcons.CROSSHAIR,
             size = 1.8f,
-            contentDescription = if (hasLocation) {
-                "Center on my location"
-            } else {
-                "Center on my location (turn antenna on)"
+            contentDescription = when {
+                hasLocation -> "Center on my location"
+                locating -> "Finding location…"
+                else -> "Center on my location (enable location)"
             },
             modifier = railModifier(
-                enabled = hasLocation,
+                enabled = !locating || hasLocation,
                 onClickLabel = "Center on my location",
                 onClick = onCenterOnMe,
             ),

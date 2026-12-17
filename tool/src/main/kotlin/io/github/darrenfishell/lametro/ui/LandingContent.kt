@@ -38,7 +38,7 @@ data class NearbyStation(val station: Station, val meters: Double)
 
 /**
  * The landing page: favorite lines first on the left, then other lines (near-me or all), and a map
- * button on the right. Location is toggled from the home title bar antenna.
+ * button on the right with saved stations underneath. Location is toggled from the home title bar antenna.
  */
 @Composable
 fun LandingContent(
@@ -48,6 +48,7 @@ fun LandingContent(
     nearby: NearbyStation?,
     allLines: Boolean,
     lastViewed: Station?,
+    savedStations: List<Station> = emptyList(),
     onLine: (Line) -> Unit,
     onStation: (Station) -> Unit,
     onMap: () -> Unit,
@@ -60,6 +61,9 @@ fun LandingContent(
         .sortedBy { it.isBusway }
     // Favorites always lead; below the rule are non-favorites for near-me or the full network.
     val otherLines = contextLines.filter { it.id !in favoriteIds }
+    // Don't repeat nearest / last-viewed under Saved.
+    val highlightedIds = setOfNotNull(nearby?.station?.id, lastViewed?.id)
+    val savedBelowMap = savedStations.filter { it.id !in highlightedIds }
 
     Row(Modifier.fillMaxSize().padding(horizontal = 1f.gridUnitsAsDp())) {
         LineColumn(
@@ -79,6 +83,9 @@ fun LandingContent(
                 Suggestion(locationOn, locating, nearby, onStation)
                 lastViewed?.takeIf { it.id != nearby?.station?.id }?.let { LastViewed(it, onStation) }
                 MapButton(onMap)
+                if (savedBelowMap.isNotEmpty()) {
+                    SavedStations(savedBelowMap, onStation)
+                }
             }
         }
     }
@@ -180,6 +187,23 @@ private fun LastViewed(station: Station, onStation: (Station) -> Unit) {
     Column(Modifier.fillMaxWidth().lightClickable(onClickLabel = "Open ${station.name}") { onStation(station) }) {
         Label("LAST VIEWED")
         LightText(station.name, LightTextVariant.Detail, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SavedStations(stations: List<Station>, onStation: (Station) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Label("SAVED")
+        stations.forEach { station ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .lightClickable(onClickLabel = "Open ${station.name}") { onStation(station) },
+            ) {
+                LightText(station.name, LightTextVariant.Detail, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                LineBullets(station.lines, size = 16.dp, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
     }
 }
 

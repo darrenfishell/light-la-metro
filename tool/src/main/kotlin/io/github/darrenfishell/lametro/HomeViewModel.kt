@@ -7,10 +7,6 @@ import com.thelightphone.sdk.callRemoteServiceMethod
 import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.getOrNull
 import io.github.darrenfishell.lametro.data.MetroIndex
-import io.github.darrenfishell.lametro.live.CanceledSummary
-import io.github.darrenfishell.lametro.live.MetroLive
-import io.github.darrenfishell.lametro.live.TripSnapshot
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -20,16 +16,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.time.Duration
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
 enum class Mode { Home, Station, Map, Alerts }
 
 enum class MapStyle { Diagram, Geographic }
-
-enum class FetchState { Idle, Loading, Ok, Failed }
 
 data class LatLon(val lat: Double, val lon: Double)
 
@@ -59,22 +51,15 @@ data class HomeUiState(
     val favoriteLines: Set<String> = emptySet(),
     /** When favorites exist, false = map shows only favorites; true = full network. */
     val mapShowAllLines: Boolean = false,
-    val snapshot: TripSnapshot? = null,
-    val liveState: FetchState = FetchState.Idle,
     val mapStyle: MapStyle = MapStyle.Diagram,
     val myLocation: LatLon? = null,
-    val canceled: CanceledSummary? = null,
-    val canceledState: FetchState = FetchState.Idle,
     val now: Instant = Instant.now(),
 )
-
-private val LIVE_STALE_AFTER: Duration = Duration.ofMinutes(2)
 
 class HomeViewModel(
     private val readAsset: (String) -> ByteArray,
     private val prefs: MetroPrefs,
 ) : LightViewModel<Unit>() {
-    private val live = MetroLive()
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
@@ -86,7 +71,6 @@ class HomeViewModel(
     /** Renews [RequestLocationUpdates] while the antenna is on (SDK ~30s lease). */
     private var locationLeaseJob: Job? = null
     private var tickJob: Job? = null
-    private var liveJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -135,7 +119,6 @@ class HomeViewModel(
                 delay(20.seconds)
             }
         }
-        refreshLiveIfStale()
     }
 
     override fun onScreenHide(screen: SimpleLightScreen<Unit>) {
@@ -265,7 +248,6 @@ class HomeViewModel(
             )
         }
         viewModelScope.launch { prefs.setLastStation(id) }
-        refreshLiveIfStale()
     }
 
     /**
@@ -286,11 +268,6 @@ class HomeViewModel(
 
     fun setMode(mode: Mode) {
         _state.update { it.copy(mode = mode) }
-        if (mode == Mode.Station) refreshLiveIfStale()
-        if (mode == Mode.Alerts) {
-            refreshLiveIfStale(requireStation = false)
-            if (_state.value.canceledState != FetchState.Loading) refreshAlerts()
-        }
     }
 
     fun toggleMapStyle() {
@@ -324,41 +301,8 @@ class HomeViewModel(
         return fav
     }
 
-    fun refreshLive() {
-        if (liveJob?.isActive == true) return
-        liveJob = viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(liveState = FetchState.Loading) }
-            live.railTripUpdates().fold(
-                onSuccess = { snap -> _state.update { it.copy(snapshot = snap, liveState = FetchState.Ok, now = Instant.now()) } },
-                onFailure = { _state.update { it.copy(liveState = FetchState.Failed, now = Instant.now()) } },
-            )
-        }
-    }
-
-    fun refreshService() {
-        refreshLive()
-        refreshAlerts()
-    }
-
-    private fun refreshLiveIfStale(requireStation: Boolean = true) {
-        val snap = _state.value.snapshot
-        if (requireStation && (_state.value.stationId == null || _state.value.mode != Mode.Station)) return
-        if (snap == null || Duration.between(snap.fetchedAt, Instant.now()) > LIVE_STALE_AFTER) refreshLive()
-    }
-
-    fun refreshAlerts() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(canceledState = FetchState.Loading) }
-            live.canceledSummary().fold(
-                onSuccess = { summary -> _state.update { it.copy(canceled = summary, canceledState = FetchState.Ok) } },
-                onFailure = { _state.update { it.copy(canceledState = FetchState.Failed) } },
-            )
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
         stopLocationSession(clearState = false)
-        live.close()
     }
 }

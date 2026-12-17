@@ -29,14 +29,13 @@ import io.github.darrenfishell.lametro.ui.SectionHeader
 private val SECTIONS = listOf(
     "Privacy" to listOf(
         "Your location is used on this phone to find the nearest station. It is never sent anywhere.",
-        "Live rail arrivals and service status are requested from api.metro.net when you open a station or the Service tab, or tap refresh. Those requests do not include your location or any identifier.",
+        "This release does not call Metro or any other network API. Schedules ship inside the tool.",
         "Saved stations stay on this phone.",
     ),
     "Data" to listOf(
         "Stations, lines and schedules: LA Metro GTFS (gitlab.com/LACMTA), bundled with the tool.",
-        "Live rail arrivals, canceled trips and skipped stops: LA Metro API (api.metro.net).",
         "Coastline and freeways: Natural Earth, public domain.",
-        "Live bus arrivals are not shown yet; the G and J busways show scheduled times.",
+        "Arrivals are scheduled times from the bundled GTFS. Live predictions are not included yet.",
         "Transfer up/down hints come from a hand-made table and may be wrong at some stations. Follow station signs.",
     ),
     "About" to listOf(
