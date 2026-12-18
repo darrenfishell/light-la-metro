@@ -7,6 +7,11 @@ import com.thelightphone.sdk.callRemoteServiceMethod
 import com.thelightphone.sdk.shared.LightServiceMethod
 import com.thelightphone.sdk.shared.getOrNull
 import io.github.darrenfishell.lametro.data.MetroIndex
+import io.github.darrenfishell.lametro.data.stationRouteAndStopIds
+import io.github.darrenfishell.lametro.proxy.ProxyAuthException
+import io.github.darrenfishell.lametro.proxy.ProxyClient
+import io.github.darrenfishell.lametro.proxy.StationLiveSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -16,12 +21,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.Duration
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
 enum class Mode { Home, Station, Map, Alerts }
 
 enum class MapStyle { Diagram, Geographic }
+
+enum class FetchState { Idle, Loading, Ok, Failed }
 
 data class LatLon(val lat: Double, val lon: Double)
 
@@ -53,12 +61,18 @@ data class HomeUiState(
     val mapShowAllLines: Boolean = false,
     val mapStyle: MapStyle = MapStyle.Diagram,
     val myLocation: LatLon? = null,
+    val liveStationId: String? = null,
+    val liveSnapshot: StationLiveSnapshot? = null,
+    val liveState: FetchState = FetchState.Idle,
     val now: Instant = Instant.now(),
 )
+
+private val LIVE_STALE_AFTER: Duration = Duration.ofSeconds(60)
 
 class HomeViewModel(
     private val readAsset: (String) -> ByteArray,
     private val prefs: MetroPrefs,
+    private val proxy: ProxyClient = ProxyClient(),
 ) : LightViewModel<Unit>() {
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
@@ -67,10 +81,12 @@ class HomeViewModel(
     /** User's antenna choice; defaults off until they turn it on. */
     private var locationWanted = false
     private var prefsLoaded = false
+    private var proxyToken: String? = null
     private var locateJob: Job? = null
     /** Renews [RequestLocationUpdates] while the antenna is on (SDK ~30s lease). */
     private var locationLeaseJob: Job? = null
     private var tickJob: Job? = null
+    private var liveJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -79,6 +95,7 @@ class HomeViewModel(
                 return@launch
             }
             val saved = prefs.read()
+            proxyToken = saved.proxyToken
             _state.update {
                 it.copy(
                     index = index,
@@ -119,6 +136,7 @@ class HomeViewModel(
                 delay(20.seconds)
             }
         }
+        refreshLiveIfStale()
     }
 
     override fun onScreenHide(screen: SimpleLightScreen<Unit>) {
@@ -239,15 +257,18 @@ class HomeViewModel(
 
     fun selectStation(id: String, reason: String = "", fromLineId: String? = null) {
         val saved = _state.value.saved
+        val sameStation = _state.value.liveStationId == id
         _state.update {
             it.copy(
                 stationId = id,
                 stationReason = reason.ifEmpty { if (id in saved) "Saved" else "" },
                 stationOriginLineId = fromLineId,
                 mode = Mode.Station,
+                liveState = if (sameStation) it.liveState else FetchState.Idle,
             )
         }
         viewModelScope.launch { prefs.setLastStation(id) }
+        refreshLiveIfStale()
     }
 
     /**
@@ -268,6 +289,7 @@ class HomeViewModel(
 
     fun setMode(mode: Mode) {
         _state.update { it.copy(mode = mode) }
+        if (mode == Mode.Station) refreshLiveIfStale()
     }
 
     fun toggleMapStyle() {
@@ -301,8 +323,79 @@ class HomeViewModel(
         return fav
     }
 
+    fun refreshLive() {
+        val index = _state.value.index ?: return
+        val stationId = _state.value.stationId ?: return
+        val station = index.station(stationId) ?: return
+        if (liveJob?.isActive == true && _state.value.liveStationId == stationId) return
+        liveJob?.cancel()
+        liveJob = viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(liveState = FetchState.Loading) }
+            val (routeIds, stopIds) = stationRouteAndStopIds(index, station)
+            val result = fetchWithToken(station, routeIds, stopIds)
+            // Ignore late response if the user already navigated to another station.
+            if (_state.value.stationId != stationId) return@launch
+            result.fold(
+                onSuccess = { snap ->
+                    _state.update {
+                        it.copy(
+                            liveStationId = stationId,
+                            liveSnapshot = snap,
+                            liveState = FetchState.Ok,
+                            now = Instant.now(),
+                        )
+                    }
+                },
+                onFailure = {
+                    _state.update { it.copy(liveState = FetchState.Failed, now = Instant.now()) }
+                },
+            )
+        }
+    }
+
+    private fun refreshLiveIfStale() {
+        val s = _state.value
+        if (s.mode != Mode.Station || s.stationId == null || s.index == null) return
+        val fresh = s.liveStationId == s.stationId &&
+            s.liveSnapshot != null &&
+            Duration.between(s.liveSnapshot.fetchedAt, Instant.now()) <= LIVE_STALE_AFTER
+        if (!fresh) refreshLive()
+    }
+
+    private suspend fun fetchWithToken(
+        station: io.github.darrenfishell.lametro.data.Station,
+        routeIds: Set<String>,
+        stopIds: Set<String>,
+    ): Result<StationLiveSnapshot> {
+        val token = ensureToken().getOrElse { return Result.failure(it) }
+        val first = proxy.stationDepartures(token, station, routeIds, stopIds)
+        val err = first.exceptionOrNull()
+        if (err is ProxyAuthException && err.statusCode == 401) {
+            // Token missing/expired on server (e.g. fresh local DB): re-register once.
+            proxyToken = null
+            prefs.clearProxyToken()
+            val refreshed = ensureToken().getOrElse { return Result.failure(it) }
+            return proxy.stationDepartures(refreshed, station, routeIds, stopIds)
+        }
+        return first
+    }
+
+    private suspend fun ensureToken(): Result<String> {
+        proxyToken?.let { return Result.success(it) }
+        prefs.read().proxyToken?.let {
+            proxyToken = it
+            return Result.success(it)
+        }
+        return proxy.register().map { reg ->
+            proxyToken = reg.token
+            prefs.setProxyToken(reg.installId, reg.token)
+            reg.token
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         stopLocationSession(clearState = false)
+        proxy.close()
     }
 }
