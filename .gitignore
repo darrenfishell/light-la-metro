@@ -58,6 +58,7 @@ __pycache__/
 /signer/keys/
 
 ### Proxy / Wrangler local secrets ###
+proxy/**/.wrangler/
 proxy/**/.dev.vars
 proxy/**/.dev.vars.*
 !proxy/.dev.vars.example

@@ -3,9 +3,10 @@
 name = "la-metro-auth"
 main = "src/index.js"
 compatibility_date = "2025-12-01"
+account_id = "68d7b50c2b9bc8d7a0c699806f578ac4"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "la-metro-installs"
-# database_id filled after terraform apply (or wrangler d1 create)
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "9db52d90-ed15-4b64-92ea-f701ac07c810"
+remote = true

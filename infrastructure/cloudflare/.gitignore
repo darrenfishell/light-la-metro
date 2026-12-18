@@ -13,3 +13,6 @@ terraform.tfvars
 *.auto.tfvars.json
 .terraform.tfstate.lock.info
 backend.hcl
+.env
+.env.*
+!.env.example

@@ -1,14 +1,12 @@
 [tool]
 id = "io.github.darrenfishell.lametro"
 label = "LA Metro"
-versionCode = 5
-versionName = "0.2.1"
+versionCode = 6
+versionName = "0.3.0"
 permissions = [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.ACCESS_FINE_LOCATION",
 ]
-capabilities = []
 orientation = "portrait"
-# Device / Tool Library target. For the LightOS emulator instead, use
-# serverPackage = "com.thelightphone.sdk.emulator" and build with
-# -DlightSdk.allowAltServerPackage=true
 serverPackage = "com.lightos"

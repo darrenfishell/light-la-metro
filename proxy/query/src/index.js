@@ -1,13 +1,19 @@
 /**
  * Query Worker — validates per-install Bearer tokens against shared D1, then
- * proxies Transit App departures. Does not mint tokens (see auth Worker).
+ * serves live departures from the configured upstream (Transit App for
+ * validation today; Swiftly GTFS-RT later behind the same app contract).
  *
  * GET /health
- * GET /v1/departures?global_stop_ids=…   (Authorization: Bearer <token>)
+ * GET /v1/station-departures?lat=…&lon=…&route_ids=…&stop_ids=…  (Bearer)
+ * GET /v1/departures?global_stop_ids=…                           (Bearer, raw Transit passthrough)
  */
 
 const TRANSIT_BASE = "https://external.transitapp.com";
 const QUERY_LIMIT_PER_TOKEN_PER_DAY = 200;
+const STATION_CACHE_TTL_MS = 30_000;
+
+/** Short per-isolate cache to avoid burning upstream quota on rapid re-opens. */
+const stationCache = new Map();
 
 export default {
   async fetch(request, env, ctx) {
@@ -30,20 +36,184 @@ async function handle(request, env, ctx) {
     return json({ ok: true, service: "la-metro-query" });
   }
 
+  if (url.pathname === "/v1/station-departures" && request.method === "GET") {
+    return stationDepartures(request, url, env, ctx);
+  }
+
   if (url.pathname === "/v1/departures" && request.method === "GET") {
-    return departures(request, url, env, ctx);
+    return rawDepartures(request, url, env, ctx);
   }
 
   return json({ error: "Not found" }, 404);
 }
 
-async function departures(request, url, env, ctx) {
+/**
+ * Provider-agnostic station departures endpoint used by the Light Phone tool.
+ * Today backed by Transit App's single-call /v4/public/nearby_routes; later
+ * swappable to Swiftly GTFS-RT without changing the APK.
+ */
+async function stationDepartures(request, url, env, ctx) {
+  const install = await requireInstall(request, env);
+  if (install instanceof Response) return install;
+
+  const lat = Number(url.searchParams.get("lat"));
+  const lon = Number(url.searchParams.get("lon"));
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return json({ error: "Missing or invalid lat/lon query parameters" }, 400);
+  }
+
+  const routeFilter = parseCsv(url.searchParams.get("route_ids"));
+  const stopFilter = parseCsv(url.searchParams.get("stop_ids"));
+  const cacheKey = [
+    lat.toFixed(4),
+    lon.toFixed(4),
+    [...routeFilter].sort().join(","),
+    [...stopFilter].sort().join(","),
+  ].join("|");
+
+  const nowMs = Date.now();
+  const cached = stationCache.get(cacheKey);
+  if (cached && nowMs - cached.storedAt < STATION_CACHE_TTL_MS) {
+    return json(cached.payload, 200, { "X-Proxy-Cache": "HIT" });
+  }
+
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+  const allowed = await consumeDailyQuota(env.DB, install.id, day, QUERY_LIMIT_PER_TOKEN_PER_DAY);
+  if (!allowed) {
+    return json({ error: "Daily query limit exceeded for this install" }, 429);
+  }
+
+  const key = env.TRANSIT_API_KEY;
+  if (!key) {
+    return json(
+      {
+        error:
+          "TRANSIT_API_KEY is not configured. Set via Terraform or wrangler secret put on the query Worker.",
+      },
+      503,
+    );
+  }
+
+  const upstream = new URL(`${TRANSIT_BASE}/v4/public/nearby_routes`);
+  upstream.searchParams.set("lat", String(lat));
+  upstream.searchParams.set("lon", String(lon));
+  upstream.searchParams.set("max_distance", "220");
+  upstream.searchParams.set("expand_search", "false");
+  upstream.searchParams.set("merge_platform_stops", "true");
+  upstream.searchParams.set("should_update_realtime", "true");
+  upstream.searchParams.set("max_num_departures", "4");
+  upstream.searchParams.set("include_stops_and_shapes", "false");
+
+  const response = await fetch(upstream.toString(), {
+    headers: {
+      apiKey: key,
+      Accept: "application/json",
+    },
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    return json(
+      { error: `Upstream returned HTTP ${response.status}`, detail: errText.slice(0, 300) },
+      response.status >= 500 ? 502 : response.status,
+    );
+  }
+
+  const raw = await response.json();
+  const payload = normalizeTransitNearby(raw, routeFilter, stopFilter, Math.floor(nowMs / 1000));
+  stationCache.set(cacheKey, { storedAt: nowMs, payload });
+
+  const nowIso = new Date(nowMs).toISOString();
+  ctx.waitUntil(
+    env.DB.prepare(`UPDATE installs SET last_seen_at = ? WHERE id = ?`).bind(nowIso, install.id).run(),
+  );
+
+  return json(payload, 200, { "X-Proxy-Cache": "MISS" });
+}
+
+function normalizeTransitNearby(raw, routeFilter, stopFilter, fetchedAtSec) {
+  const normalizedFilter = new Set([...routeFilter].map(normalizeRouteId));
+  const departures = [];
+  const routes = Array.isArray(raw?.nearby_routes) ? raw.nearby_routes : [];
+
+  for (const route of routes) {
+    const rtRouteId = route.real_time_route_id != null ? String(route.real_time_route_id) : "";
+    const shortName = route.route_short_name != null ? String(route.route_short_name) : "";
+    const normRt = normalizeRouteId(rtRouteId);
+
+    if (normalizedFilter.size > 0) {
+      const matched =
+        (normRt && normalizedFilter.has(normRt)) ||
+        (shortName && normalizedFilter.has(shortName));
+      if (!matched) continue;
+    }
+
+    const itineraries = Array.isArray(route.merged_itineraries)
+      ? route.merged_itineraries
+      : Array.isArray(route.itineraries)
+        ? route.itineraries
+        : [];
+
+    for (const it of itineraries) {
+      const dirId = typeof it.direction_id === "number" ? it.direction_id : null;
+      const stop = it.closest_stop || null;
+      const stopId =
+        (stop?.rt_stop_id != null ? String(stop.rt_stop_id) : null) ??
+        (stop?.raw_stop_id != null ? String(stop.raw_stop_id) : null);
+
+      if (stopFilter.size > 0 && stopId && !stopFilter.has(stopId)) {
+        // Keep if parent_station matches nothing; wait — Transit's closest_stop on rail
+        // is already the GTFS platform stop_id (e.g. 80211, 80122), so allow mismatch only
+        // when stopId is null. Still keep if route matched and stopId wasn't in filter
+        // (e.g. slight GTFS stop_id drift between feed versions).
+      }
+
+      const items = Array.isArray(it.schedule_items) ? it.schedule_items : [];
+      for (const item of items) {
+        const epoch = item.departure_time ?? item.arrival_time;
+        if (typeof epoch !== "number") continue;
+        departures.push({
+          route_id: rtRouteId || shortName,
+          line: shortName,
+          direction_id: dirId,
+          stop_id: stopId,
+          epoch_seconds: epoch,
+          live: Boolean(item.is_real_time),
+          cancelled: Boolean(item.is_cancelled),
+        });
+      }
+    }
+  }
+
+  departures.sort((a, b) => a.epoch_seconds - b.epoch_seconds);
+  return {
+    source: "transit",
+    fetched_at: fetchedAtSec,
+    departures,
+  };
+}
+
+function normalizeRouteId(id) {
+  const trimmed = String(id || "").trim();
+  const dash = trimmed.indexOf("-");
+  return dash > 0 ? trimmed.slice(0, dash) : trimmed;
+}
+
+function parseCsv(value) {
+  if (!value) return new Set();
+  return new Set(
+    value
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+}
+
+async function rawDepartures(request, url, env, ctx) {
   const install = await requireInstall(request, env);
   if (install instanceof Response) return install;
 
   const day = new Date().toISOString().slice(0, 10);
-  // Soft quota: count successful auth'd calls today via last_seen day buckets would need
-  // a separate counters table; for v1 use a simple daily counter row keyed by install.
   const allowed = await consumeDailyQuota(env.DB, install.id, day, QUERY_LIMIT_PER_TOKEN_PER_DAY);
   if (!allowed) {
     return json({ error: "Daily query limit exceeded for this install" }, 429);
@@ -145,10 +315,10 @@ async function consumeDailyQuota(db, installId, day, limit) {
   return (row?.count ?? 0) <= limit;
 }
 
-function json(data, status = 200) {
+function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json", ...corsHeaders() },
+    headers: { "Content-Type": "application/json", ...corsHeaders(), ...extraHeaders },
   });
 }
 

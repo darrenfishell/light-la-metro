@@ -1,5 +1,5 @@
 account_id        = "your-32-char-account-id"
-workers_subdomain = "your-name"
+workers_subdomain = "darren-fishell"
 
 # Optional overrides:
 # auth_worker_name  = "la-metro-auth"

@@ -217,11 +217,18 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 state.loadError != null -> Centered(state.loadError)
                 index == null || station == null -> Centered("Tap the title to choose a station.")
                 else -> {
-                    val view = remember(station, state.now) {
-                        buildStationView(index, station, state.now)
+                    val snapshot = state.liveSnapshot.takeIf { state.liveStationId == station.id }
+                    val view = remember(station, snapshot, state.now) {
+                        buildStationView(index, station, state.now, snapshot)
                     }
                     androidx.compose.runtime.key(station.id) {
-                        StationContent(view, state.now)
+                        StationContent(
+                            view = view,
+                            now = state.now,
+                            liveState = state.liveState,
+                            liveAt = snapshot?.fetchedAt,
+                            onRefresh = viewModel::refreshLive,
+                        )
                     }
                 }
             }
