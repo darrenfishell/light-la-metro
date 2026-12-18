@@ -44,6 +44,7 @@ import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
+import com.thelightphone.sdk.ui.LocalHapticsEnabled
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import io.github.darrenfishell.lametro.data.Line
@@ -58,7 +59,7 @@ import io.github.darrenfishell.lametro.ui.rememberAntennaPainter
 import io.github.darrenfishell.lametro.ui.rememberFitExtentsPainter
 
 @InitialScreen
-class HomeScreen(sealedActivity: SealedLightActivity) :
+class HomeScreen(private val sealedActivity: SealedLightActivity) :
     LightScreen<Unit, HomeViewModel>(sealedActivity) {
 
     private var resumeCount by mutableIntStateOf(0)
@@ -288,6 +289,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 if (index == null) {
                     Centered("Loading map…")
                 } else {
+                    val hapticsEnabled = LocalHapticsEnabled.current
                     MetroMap(
                         index = index,
                         style = state.mapStyle,
@@ -295,7 +297,10 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         myLocation = state.myLocation,
                         centerOnMeSignal = centerOnMe,
                         fitAllSignal = fitAll,
-                        onStationTap = { viewModel.selectStation(it, "From the map") },
+                        onStationTap = {
+                            if (hapticsEnabled) sealedActivity.vibrator.click()
+                            viewModel.selectStation(it, "From the map")
+                        },
                         visibleLineIds = viewModel.visibleMapLineIds(),
                         modifier = Modifier.fillMaxSize(),
                     )

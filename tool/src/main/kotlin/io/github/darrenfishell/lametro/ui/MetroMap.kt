@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -406,6 +407,8 @@ fun MetroMap(
         )
     }
 
+    val currentOnStationTap by rememberUpdatedState(onStationTap)
+
     Canvas(
         modifier
             .clipToBounds()
@@ -441,7 +444,7 @@ fun MetroMap(
                             .map { it to (toScreen(model.world.getValue(it.id)) - pos).getDistance() }
                             .filter { it.second < hitRadius }
                             .minByOrNull { it.second }
-                            ?.let { onStationTap(it.first.id) }
+                            ?.let { currentOnStationTap(it.first.id) }
                     },
                 )
             },
