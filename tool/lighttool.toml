@@ -1,8 +1,8 @@
 [tool]
 id = "io.github.darrenfishell.lametro"
 label = "LA Metro"
-versionCode = 6
-versionName = "0.3.0"
+versionCode = 7
+versionName = "0.3.1"
 permissions = [
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
