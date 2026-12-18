@@ -1,0 +1,196 @@
+# Plan Cloudflare proxy Terraform on PRs; apply on main when proxy/infra change.
+# Required setup: repository Variables + Secrets (see proxy/README.md → GitHub Actions).
+
+name: Proxy deploy
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "proxy/**"
+      - "infrastructure/cloudflare/**"
+      - ".github/workflows/proxy-deploy.yml"
+  push:
+    branches: [main]
+    paths:
+      - "proxy/**"
+      - "infrastructure/cloudflare/**"
+      - ".github/workflows/proxy-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: proxy-terraform
+  cancel-in-progress: false
+
+env:
+  TF_WORKING_DIR: infrastructure/cloudflare
+  TF_VERSION: "1.9.8"
+
+jobs:
+  plan:
+    name: Terraform plan
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infrastructure/cloudflare
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Configure AWS credentials (tfstate)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform init
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ vars.TF_STATE_KEY }}" \
+            -backend-config="region=${{ vars.AWS_REGION }}" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform plan
+        id: plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -out=tfplan \
+            -var="account_id=${{ vars.CF_ACCOUNT_ID }}" \
+            -var="workers_subdomain=${{ vars.CF_WORKERS_SUBDOMAIN }}" \
+            | tee plan.txt
+
+      - name: Comment plan on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = '${{ env.TF_WORKING_DIR }}/plan.txt';
+            let body = fs.readFileSync(path, 'utf8');
+            if (body.length > 60000) {
+              body = body.slice(0, 60000) + '\n\n… truncated …';
+            }
+            const header = '### Proxy Terraform plan';
+            const text = `${header}\n\n\`\`\`\n${body}\n\`\`\``;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.user.type === 'Bot' && c.body.startsWith(header));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: text,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: text,
+              });
+            }
+
+  apply:
+    name: Terraform apply
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infrastructure/cloudflare
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (tfstate)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Setup Node (Wrangler secrets)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Terraform init
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ vars.TF_STATE_KEY }}" \
+            -backend-config="region=${{ vars.AWS_REGION }}" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform apply
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          terraform apply -input=false -auto-approve \
+            -var="account_id=${{ vars.CF_ACCOUNT_ID }}" \
+            -var="workers_subdomain=${{ vars.CF_WORKERS_SUBDOMAIN }}"
+
+      - name: Sync Worker secrets via Wrangler
+        # Keeps TRANSIT_API_KEY / ADMIN_API_KEY out of Terraform state.
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          TRANSIT_API_KEY: ${{ secrets.TRANSIT_API_KEY }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TRANSIT_API_KEY}" ]; then
+            printf '%s' "$TRANSIT_API_KEY" | npx --yes wrangler@4 secret put TRANSIT_API_KEY \
+              --name la-metro-query \
+              --config proxy/query/wrangler.toml
+          else
+            echo "TRANSIT_API_KEY secret not set; skipping query Worker secret sync."
+          fi
+          if [ -n "${ADMIN_API_KEY}" ]; then
+            printf '%s' "$ADMIN_API_KEY" | npx --yes wrangler@4 secret put ADMIN_API_KEY \
+              --name la-metro-auth \
+              --config proxy/auth/wrangler.toml
+          else
+            echo "ADMIN_API_KEY secret not set; skipping auth Worker secret sync."
+          fi
+
+      - name: Smoke health checks
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          AUTH_URL=$(terraform output -raw auth_worker_url)
+          QUERY_URL=$(terraform output -raw query_worker_url)
+          curl -fsS "$AUTH_URL/health"
+          curl -fsS "$QUERY_URL/health"
+          echo "auth=$AUTH_URL"
+          echo "query=$QUERY_URL"

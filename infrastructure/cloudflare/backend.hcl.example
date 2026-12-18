@@ -1,0 +1,10 @@
+# Copy to backend.hcl (gitignored) for local init against the same state CI uses:
+#   terraform init -backend-config=backend.hcl
+#
+# Create the bucket once (private, versioning on). Optional DynamoDB table for locks.
+
+bucket         = "your-tfstate-bucket"
+key            = "light-la-metro/cloudflare/terraform.tfstate"
+region         = "us-west-2"
+encrypt        = true
+# dynamodb_table = "your-terraform-locks"

@@ -1,0 +1,11 @@
+# Local / secret helpers for the auth Worker. Production deploy: Terraform.
+
+name = "la-metro-auth"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "la-metro-installs"
+# database_id filled after terraform apply (or wrangler d1 create)
+database_id = "REPLACE_WITH_D1_ID"
