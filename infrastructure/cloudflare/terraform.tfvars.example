@@ -1,0 +1,11 @@
+account_id        = "your-32-char-account-id"
+workers_subdomain = "your-name"
+
+# Optional overrides:
+# auth_worker_name  = "la-metro-auth"
+# query_worker_name = "la-metro-query"
+# d1_name           = "la-metro-installs"
+
+# Prefer env vars over committing secrets:
+#   export TF_VAR_transit_api_key='…'   # or: wrangler secret put on query Worker
+#   export TF_VAR_admin_api_key='…'     # or: wrangler secret put on auth Worker

@@ -56,3 +56,17 @@ __pycache__/
 
 ### Signing keys ###
 /signer/keys/
+
+### Proxy / Wrangler local secrets ###
+proxy/**/.dev.vars
+proxy/**/.dev.vars.*
+!proxy/.dev.vars.example
+proxy/**/.env
+proxy/**/.env.*
+
+### Terraform (also ignored under infrastructure/cloudflare/.gitignore) ###
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/terraform.tfvars
+**/*.auto.tfvars

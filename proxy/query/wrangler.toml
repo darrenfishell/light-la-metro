@@ -1,0 +1,13 @@
+# Local / secret helpers for the query Worker. Production deploy: Terraform.
+
+name = "la-metro-query"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "la-metro-installs"
+database_id = "REPLACE_WITH_D1_ID"
+
+[secrets]
+required = ["TRANSIT_API_KEY"]
