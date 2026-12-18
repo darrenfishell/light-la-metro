@@ -32,6 +32,8 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
     private val locationOnKey = booleanPreferencesKey("location_on")
     private val favoriteLinesKey = stringSetPreferencesKey("favorite_lines")
     private val mapShowAllLinesKey = booleanPreferencesKey("map_show_all_lines")
+    private val proxyInstallIdKey = stringPreferencesKey("proxy_install_id")
+    private val proxyTokenKey = stringPreferencesKey("proxy_token")
 
     data class Snapshot(
         val saved: Set<String>,
@@ -41,6 +43,8 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
         val favoriteLines: Set<String>,
         /** When true (and favorites exist), the map draws every line instead of only favorites. */
         val mapShowAllLines: Boolean,
+        val proxyInstallId: String? = null,
+        val proxyToken: String? = null,
     )
 
     suspend fun read(): Snapshot {
@@ -53,6 +57,8 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
             locationOn = prefs[locationOnKey] == true,
             favoriteLines = prefs[favoriteLinesKey].orEmpty(),
             mapShowAllLines = prefs[mapShowAllLinesKey] == true,
+            proxyInstallId = prefs[proxyInstallIdKey],
+            proxyToken = prefs[proxyTokenKey],
         )
     }
 
@@ -65,4 +71,14 @@ class MetroPrefs(private val dataStore: DataStore<Preferences>) {
     suspend fun setFavoriteLines(ids: Set<String>) = dataStore.edit { it[favoriteLinesKey] = ids }
 
     suspend fun setMapShowAllLines(showAll: Boolean) = dataStore.edit { it[mapShowAllLinesKey] = showAll }
+
+    suspend fun setProxyToken(installId: String, token: String) = dataStore.edit {
+        it[proxyInstallIdKey] = installId
+        it[proxyTokenKey] = token
+    }
+
+    suspend fun clearProxyToken() = dataStore.edit {
+        it.remove(proxyInstallIdKey)
+        it.remove(proxyTokenKey)
+    }
 }

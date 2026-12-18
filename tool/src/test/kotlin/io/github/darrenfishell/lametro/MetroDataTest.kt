@@ -1,14 +1,18 @@
 package io.github.darrenfishell.lametro
 
-import io.github.darrenfishell.lametro.data.MetroIndex
 import io.github.darrenfishell.lametro.data.METRO_ZONE
+import io.github.darrenfishell.lametro.data.MetroIndex
 import io.github.darrenfishell.lametro.data.buildStationView
+import io.github.darrenfishell.lametro.data.stationRouteAndStopIds
 import io.github.darrenfishell.lametro.data.upcomingScheduled
+import io.github.darrenfishell.lametro.proxy.parseStationDepartures
+import io.github.darrenfishell.lametro.ui.stationStatusLine
 import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -84,8 +88,50 @@ class MetroDataTest {
         assertEquals(listOf("B", "D"), view.platforms[1].lines)
         assertEquals(listOf("J"), view.platforms.last().lines)
         assertTrue(view.platforms.dropLast(1).none { it.lines.any { line -> line in setOf("G", "J") } })
-        assertTrue(!view.hasLive)
+        assertFalse(view.hasLive)
         assertTrue(view.platforms.flatMap { it.tracks }.flatMap { it.rows }.none { it.live })
+    }
+
+    @Test
+    fun proxyDeparturesMergeRailAndBuswayAndSkipCancelled() {
+        val now = Instant.parse("2026-12-18T03:00:00Z")
+        val t1 = now.epochSecond + 180
+        val t2 = now.epochSecond + 420
+        val tJ = now.epochSecond + 240
+        val json = """
+            {
+              "source": "transit",
+              "fetched_at": ${now.epochSecond},
+              "departures": [
+                {"route_id": "802", "line": "B", "direction_id": 0, "stop_id": "80211", "epoch_seconds": $t1, "live": true, "cancelled": false},
+                {"route_id": "802", "line": "B", "direction_id": 0, "stop_id": "80211", "epoch_seconds": $t2, "live": true, "cancelled": true},
+                {"route_id": "910-13207", "line": "J", "direction_id": 0, "stop_id": "99999", "epoch_seconds": $tJ, "live": true, "cancelled": false}
+              ]
+            }
+        """.trimIndent()
+        val snap = parseStationDepartures(json, now)
+        val mc = station("7th Street / Metro Center")
+        val (routes, stops) = stationRouteAndStopIds(index, mc)
+        assertTrue("802" in routes)
+        assertTrue(stops.isNotEmpty())
+
+        val view = buildStationView(index, mc, now, snap)
+        assertTrue(view.hasLive)
+        val allRows = view.platforms.flatMap { it.tracks }.flatMap { it.rows }
+        assertTrue(allRows.any { it.line == "B" && it.epochSeconds == t1 && it.live })
+        assertTrue(allRows.none { it.line == "B" && it.epochSeconds == t2 })
+        // Busway feed suffix 910-13207 still matches bundled 910-13201.
+        assertTrue(allRows.any { it.line == "J" && it.epochSeconds == tJ && it.live })
+    }
+
+    @Test
+    fun stationStatusLineReflectsLiveAndFailedStates() {
+        val now = Instant.parse("2026-12-10T20:00:00Z")
+        val base = buildStationView(index, station("Hollywood / Highland"), now)
+        assertTrue(stationStatusLine(base.copy(hasLive = true), FetchState.Ok, now).startsWith("Live · as of"))
+        val failed = stationStatusLine(base.copy(hasLive = true), FetchState.Failed, now)
+        assertTrue("failed" in failed.lowercase())
+        assertFalse(failed.startsWith("Live ·"))
     }
 
     @Test

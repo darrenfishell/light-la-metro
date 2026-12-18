@@ -88,7 +88,14 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | `ADMIN_API_KEY` | auth | same pattern — only you use this for revoke |
 | `CLOUDFLARE_API_TOKEN` | your machine / CI | env only |
 
-Request a Transit key at [transitapp.com/partners/apis](https://transitapp.com/partners/apis).
+**Upstream data (planned)**
+
+| Source | Role | Notes |
+| --- | --- | --- |
+| [Transit App API](https://transitapp.com/partners/apis) | Validation / early live | Free tier ≈ **1,500 calls/month** — use sparingly; not for CI load tests |
+| Metro / Swiftly (direct) | Production candidate | Request separately; swap behind the same query Worker |
+
+The phone always talks to **our** Workers. Only `TRANSIT_API_KEY` (or a future Metro key) lives on the query Worker — switch upstream without changing the APK contract.
 
 **State:** secrets passed through Terraform land in `*.tfstate` (gitignored). Prefer Wrangler for production secrets until remote encrypted state exists.
 
