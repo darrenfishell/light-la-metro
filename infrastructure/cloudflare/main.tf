@@ -25,11 +25,6 @@ locals {
   ] : []
 }
 
-resource "cloudflare_workers_subdomain" "account" {
-  account_id = var.account_id
-  subdomain  = var.workers_subdomain
-}
-
 resource "cloudflare_d1_database" "installs" {
   account_id = var.account_id
   name       = var.d1_name
@@ -49,8 +44,6 @@ resource "cloudflare_worker" "auth" {
     enabled          = true
     previews_enabled = false
   }
-
-  depends_on = [cloudflare_workers_subdomain.account]
 }
 
 resource "cloudflare_worker_version" "auth" {
@@ -93,8 +86,6 @@ resource "cloudflare_worker" "query" {
     enabled          = true
     previews_enabled = false
   }
-
-  depends_on = [cloudflare_workers_subdomain.account]
 }
 
 resource "cloudflare_worker_version" "query" {
