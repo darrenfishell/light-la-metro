@@ -31,9 +31,45 @@ env:
   TF_VERSION: "1.9.8"
 
 jobs:
+  validate:
+    name: Validate Worker JS & Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check Worker JS syntax
+        run: |
+          node --check proxy/auth/src/index.js
+          node --check proxy/query/src/index.js
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform validate
+        working-directory: infrastructure/cloudflare
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate -no-color
+
   plan:
     name: Terraform plan
-    if: github.event_name == 'pull_request'
+    needs: validate
+    if: >-
+      github.event_name == 'pull_request' &&
+      vars.AWS_REGION != '' &&
+      vars.TF_STATE_BUCKET != '' &&
+      vars.TF_STATE_KEY != '' &&
+      vars.CF_ACCOUNT_ID != '' &&
+      vars.CF_WORKERS_SUBDOMAIN != ''
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -114,7 +150,14 @@ jobs:
 
   apply:
     name: Terraform apply
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: validate
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      vars.AWS_REGION != '' &&
+      vars.TF_STATE_BUCKET != '' &&
+      vars.TF_STATE_KEY != '' &&
+      vars.CF_ACCOUNT_ID != '' &&
+      vars.CF_WORKERS_SUBDOMAIN != ''
     runs-on: ubuntu-latest
     defaults:
       run:
