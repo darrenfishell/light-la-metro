@@ -14,28 +14,36 @@ Phone
 └─────────────────┘         └────────▲─────────┘
                                      │ read
 Phone                                │
-  │  GET /v1/departures              │
+  │  GET /v1/station-departures      │
   │  Authorization: Bearer <token>   │
   ▼                                  │
-┌─────────────────┐                  │
+┌─────────────────┐   1 min cron     │
 │  Query Worker   │──────────────────┘
-│  la-metro-query │──apiKey──► Transit App
-└─────────────────┘
+│  la-metro-query │──Authorization──► Swiftly GTFS-RT
+└─────────────────┘   lametro-rail
 ```
 
 | Service | URL role | Secrets |
 | --- | --- | --- |
 | **Auth** | Issues `imt_…` tokens into D1 | Optional `ADMIN_API_KEY` (revoke) |
-| **Query** | Validates Bearer → proxies Transit | `TRANSIT_API_KEY` |
+| **Query** | Validates Bearer → serves cached Swiftly snapshot | `SWIFTLY_API_KEY` |
 | **D1** | Shared store of **hashes** only (plaintext token never stored) | — |
 
 Provisioning: Terraform in [`infrastructure/cloudflare/`](../infrastructure/cloudflare/).
+
+The phone never talks to Swiftly. A one-minute Cron Trigger on `la-metro-query`
+downloads the full-system
+[`gtfs-rt-trip-updates`](https://docs.goswift.ly/docs/realtime-standalone/613d1d7f1eae3-gtfs-rt-trip-updates)
+feed for `lametro-rail` and stores a normalized snapshot in D1. Station
+requests only read that global snapshot and never call Swiftly.
+Cloudflare cron cannot fire faster than once per minute. Bus and busway
+traffic is not requested.
 
 ---
 
 ## Why two Workers?
 
-- **Separation of duties:** minting credentials vs calling Transit with your paid/free API key.
+- **Separation of duties:** minting credentials vs calling Swiftly with the Metro GTFS-RT key.
 - **Independent deploy/rate limits:** registration spam does not share the same surface as departures.
 - **Same D1 binding** on both — the “allowlist” is rows the auth Worker inserts; the query Worker only `SELECT`s.
 
@@ -64,15 +72,17 @@ curl -sS -X POST "$AUTH_URL/v1/revoke" \
   -d '{"install_id":"…"}'
 ```
 
-### Query — `GET /v1/departures`
+### Query — `GET /v1/station-departures`
 
 ```bash
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$QUERY_URL/v1/departures?global_stop_ids=1:12345"
+  "$QUERY_URL/v1/station-departures?lat=34.0486&lon=-118.2587&route_ids=802&stop_ids=80211"
 ```
 
 - Rejects missing / unknown / revoked tokens.
 - Soft cap per install per UTC day (default 200).
+- Returns `{ source, fetched_at, departures: [{ route_id, line, direction_id, stop_id, epoch_seconds, live, cancelled }] }`.
+- `direction_id` is required by the installed tool. The Worker copies it from the feed when present, otherwise from the bundled GTFS trip/stop index in `proxy/query/src/gtfs-index.js`.
 
 ---
 
@@ -84,20 +94,25 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 
 | Secret | Worker | How to set |
 | --- | --- | --- |
-| `TRANSIT_API_KEY` | query | `wrangler secret put` (preferred) or `TF_VAR_transit_api_key` |
+| `SWIFTLY_API_KEY` | query | `wrangler secret put` (preferred) or `TF_VAR_swiftly_api_key` |
 | `ADMIN_API_KEY` | auth | same pattern — only you use this for revoke |
 | `CLOUDFLARE_API_TOKEN` | your machine / CI | env only |
 
-**Upstream data (planned)**
+**Upstream data**
 
 | Source | Role | Notes |
 | --- | --- | --- |
-| [Transit App API](https://transitapp.com/partners/apis) | Validation / early live | Free tier ≈ **1,500 calls/month** — use sparingly; not for CI load tests |
-| Metro / Swiftly (direct) | Production candidate | Request separately; swap behind the same query Worker |
+| [Swiftly GTFS-RT](https://developer.metro.net/api/) | Production live arrivals | Full-system trip updates for `lametro-rail`. Server-to-server only. Trip updates refresh about every 10 seconds; poll every 10–30 seconds and cache locally. |
 
-The phone always talks to **our** Workers. Only `TRANSIT_API_KEY` (or a future Metro key) lives on the query Worker — switch upstream without changing the APK contract.
+The phone always talks to **our** Workers. Only `SWIFTLY_API_KEY` lives on the query Worker.
 
 **State:** secrets passed through Terraform land in `*.tfstate` (gitignored). Prefer Wrangler for production secrets until remote encrypted state exists.
+
+Refresh the direction index after Metro publishes a new GTFS feed:
+
+```bash
+python3 scripts/metro_data/build_proxy_index.py --refresh
+```
 
 ---
 
@@ -117,7 +132,11 @@ terraform plan
 terraform apply
 ```
 
-Worker app secrets (`TRANSIT_API_KEY`, `ADMIN_API_KEY`) stay **out of Terraform** when using CI; set them with Wrangler or let Actions sync them (below). Schema: Workers also run `CREATE TABLE IF NOT EXISTS` on first use.
+Worker app secrets (`SWIFTLY_API_KEY`, `ADMIN_API_KEY`) stay **out of Terraform** when using CI; set them with Wrangler or let Actions sync them (below). Schema: Workers also run `CREATE TABLE IF NOT EXISTS` on first use.
+
+```bash
+npx wrangler secret put SWIFTLY_API_KEY --name la-metro-query --config proxy/query/wrangler.toml
+```
 
 Smoke test:
 
@@ -125,9 +144,10 @@ Smoke test:
 AUTH=$(terraform output -raw auth_worker_url)
 QUERY=$(terraform output -raw query_worker_url)
 curl -sS "$AUTH/health"
+curl -sS "$QUERY/health"
 TOKEN=$(curl -sS -X POST "$AUTH/v1/register" | jq -r .token)
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$QUERY/v1/departures?global_stop_ids=…"
+  "$QUERY/v1/station-departures?lat=34.0486&lon=-118.2587&route_ids=802&stop_ids=80211"
 ```
 
 ---
@@ -138,7 +158,7 @@ Workflow: [`.github/workflows/proxy-deploy.yml`](../.github/workflows/proxy-depl
 
 | Event | What runs |
 | --- | --- |
-| PR touching `proxy/**` or `infrastructure/cloudflare/**` | `terraform plan` + comment on the PR |
+| PR touching `proxy/**` or `infrastructure/cloudflare/**` | Worker syntax/tests + `terraform plan` + comment on the PR |
 | Push to `main` (same paths) or **workflow_dispatch** | `terraform apply` → Wrangler secret sync → `/health` checks |
 
 ### One-time AWS state bucket
@@ -171,20 +191,20 @@ IAM user/role for Actions: `s3:GetObject`, `PutObject`, `DeleteObject`, `ListBuc
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Workers + D1 edit |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | S3 tfstate (or switch workflow to OIDC later) |
-| `TRANSIT_API_KEY` | Synced to query Worker via Wrangler after apply |
+| `SWIFTLY_API_KEY` | Synced to query Worker via Wrangler after apply |
 | `ADMIN_API_KEY` | Synced to auth Worker via Wrangler after apply |
 
-Until these are set, the workflow will fail on init/plan — expected before the Cloudflare account and bucket exist.
+Until the AWS/Cloudflare repository variables are set, plan/apply skip and the validate job still checks Worker JS.
 
 ---
 
-## App wiring (later)
+## App wiring
 
 1. On first launch (or if no token): `POST` auth `/v1/register`, persist `token` + `install_id`.
 2. Departures: query Worker only, `Authorization: Bearer <token>`.
 3. On `401`/`403`: clear token and re-register (or show error if revoked).
 
-No Transit key and no admin key in the APK.
+No Swiftly key and no admin key in the APK. The `/v1/station-departures` contract is unchanged, so installed tools keep working.
 
 ---
 
@@ -194,9 +214,10 @@ No Transit key and no admin key in the APK.
 proxy/
   schema.sql
   auth/src/index.js      mint + revoke
-  query/src/index.js     validate + Transit proxy
+  query/src/index.js     validate + Swiftly snapshot cache
+  query/src/swiftly.js   GTFS-RT → station JSON
+  query/src/gtfs-index.js  generated trip/stop direction index
   auth|query/wrangler.toml
 infrastructure/cloudflare/   Terraform: D1 + both Workers + S3 backend
 .github/workflows/proxy-deploy.yml
 ```
-

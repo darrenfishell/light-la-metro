@@ -35,7 +35,7 @@ private val SECTIONS = listOf(
     "Data" to listOf(
         "Stations, lines and schedules: LA Metro GTFS (gitlab.com/LACMTA), bundled with the tool.",
         "Coastline and freeways: Natural Earth, public domain.",
-        "Live arrivals: LA Metro proxy (Transit API), falling back to the bundled schedule when offline or unavailable.",
+        "Live arrivals: LA Metro proxy (Swiftly GTFS-RT), falling back to the bundled schedule when offline or unavailable.",
         "Transfer up/down hints come from a hand-made table and may be wrong at some stations. Follow station signs.",
     ),
     "About" to listOf(

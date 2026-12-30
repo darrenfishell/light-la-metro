@@ -16,7 +16,7 @@ variable "auth_worker_name" {
 
 variable "query_worker_name" {
   type        = string
-  description = "Query Worker name (validates tokens, proxies Transit)."
+  description = "Query Worker name (validates tokens, serves cached Swiftly departures)."
   default     = "la-metro-query"
 }
 
@@ -34,7 +34,14 @@ variable "compatibility_date" {
 
 variable "transit_api_key" {
   type        = string
-  description = "Transit App API key for the query Worker. Prefer wrangler secret put to keep it out of state."
+  description = "Deprecated Transit App API key. Prefer wrangler secret put; unused by the Swiftly snapshot path."
+  sensitive   = true
+  default     = ""
+}
+
+variable "swiftly_api_key" {
+  type        = string
+  description = "Swiftly GTFS-RT API key for the query Worker. Prefer wrangler secret put to keep it out of state."
   sensitive   = true
   default     = ""
 }

@@ -1,6 +1,8 @@
 locals {
-  auth_src  = "${path.module}/../../proxy/auth/src/index.js"
-  query_src = "${path.module}/../../proxy/query/src/index.js"
+  auth_src          = "${path.module}/../../proxy/auth/src/index.js"
+  query_src         = "${path.module}/../../proxy/query/src/index.js"
+  query_swiftly_src = "${path.module}/../../proxy/query/src/swiftly.js"
+  query_index_src   = "${path.module}/../../proxy/query/src/gtfs-index.js"
 
   d1_binding = {
     type = "d1"
@@ -16,13 +18,22 @@ locals {
     }
   ] : []
 
-  query_secrets = var.transit_api_key != "" ? [
-    {
-      type = "secret_text"
-      name = "TRANSIT_API_KEY"
-      text = var.transit_api_key
-    }
-  ] : []
+  query_secrets = concat(
+    var.transit_api_key != "" ? [
+      {
+        type = "secret_text"
+        name = "TRANSIT_API_KEY"
+        text = var.transit_api_key
+      }
+    ] : [],
+    var.swiftly_api_key != "" ? [
+      {
+        type = "secret_text"
+        name = "SWIFTLY_API_KEY"
+        text = var.swiftly_api_key
+      }
+    ] : [],
+  )
 }
 
 resource "cloudflare_d1_database" "installs" {
@@ -76,7 +87,7 @@ resource "cloudflare_workers_deployment" "auth" {
   ]
 }
 
-# --- Query Worker (validate token → Transit) ---
+# --- Query Worker (validate token → Swiftly snapshot) ---
 
 resource "cloudflare_worker" "query" {
   account_id = var.account_id
@@ -99,6 +110,16 @@ resource "cloudflare_worker_version" "query" {
       name         = "index.js"
       content_type = "application/javascript+module"
       content_file = local.query_src
+    },
+    {
+      name         = "swiftly.js"
+      content_type = "application/javascript+module"
+      content_file = local.query_swiftly_src
+    },
+    {
+      name         = "gtfs-index.js"
+      content_type = "application/javascript+module"
+      content_file = local.query_index_src
     }
   ]
 
@@ -116,4 +137,17 @@ resource "cloudflare_workers_deployment" "query" {
       version_id = cloudflare_worker_version.query.id
     }
   ]
+}
+
+# Refresh Swiftly once a minute. Phone requests only read the D1 snapshot.
+resource "cloudflare_workers_cron_trigger" "query" {
+  account_id  = var.account_id
+  script_name = cloudflare_worker.query.name
+  schedules = [
+    {
+      cron = "* * * * *"
+    }
+  ]
+
+  depends_on = [cloudflare_workers_deployment.query]
 }

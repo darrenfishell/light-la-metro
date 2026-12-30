@@ -5,6 +5,11 @@ main = "src/index.js"
 compatibility_date = "2025-12-01"
 account_id = "68d7b50c2b9bc8d7a0c699806f578ac4"
 
+# Cloudflare Cron Triggers cannot run faster than once per minute. Phone
+# requests never call Swiftly; they only read the D1 snapshot written by cron.
+[triggers]
+crons = ["* * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "la-metro-installs"
