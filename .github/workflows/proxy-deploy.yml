@@ -47,6 +47,11 @@ jobs:
         run: |
           node --check proxy/auth/src/index.js
           node --check proxy/query/src/index.js
+          node --check proxy/query/src/swiftly.js
+          node --check proxy/query/src/gtfs-index.js
+
+      - name: Query Worker unit tests
+        run: node --test proxy/query/src/swiftly.test.mjs
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
@@ -203,21 +208,21 @@ jobs:
             -var="workers_subdomain=${{ vars.CF_WORKERS_SUBDOMAIN }}"
 
       - name: Sync Worker secrets via Wrangler
-        # Keeps TRANSIT_API_KEY / ADMIN_API_KEY out of Terraform state.
+        # Keeps SWIFTLY_API_KEY / ADMIN_API_KEY out of Terraform state.
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
-          TRANSIT_API_KEY: ${{ secrets.TRANSIT_API_KEY }}
+          SWIFTLY_API_KEY: ${{ secrets.SWIFTLY_API_KEY }}
           ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
-          if [ -n "${TRANSIT_API_KEY}" ]; then
-            printf '%s' "$TRANSIT_API_KEY" | npx --yes wrangler@4 secret put TRANSIT_API_KEY \
+          if [ -n "${SWIFTLY_API_KEY}" ]; then
+            printf '%s' "$SWIFTLY_API_KEY" | npx --yes wrangler@4 secret put SWIFTLY_API_KEY \
               --name la-metro-query \
               --config proxy/query/wrangler.toml
           else
-            echo "TRANSIT_API_KEY secret not set; skipping query Worker secret sync."
+            echo "SWIFTLY_API_KEY secret not set; skipping query Worker secret sync."
           fi
           if [ -n "${ADMIN_API_KEY}" ]; then
             printf '%s' "$ADMIN_API_KEY" | npx --yes wrangler@4 secret put ADMIN_API_KEY \

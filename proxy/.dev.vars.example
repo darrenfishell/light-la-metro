@@ -2,4 +2,4 @@
 # ADMIN_API_KEY=optional-for-revoke-testing
 #
 # Query Worker local (.dev.vars in proxy/query/):
-# TRANSIT_API_KEY=replace-me
+# SWIFTLY_API_KEY=replace-me

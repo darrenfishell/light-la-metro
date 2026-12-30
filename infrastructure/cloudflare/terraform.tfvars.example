@@ -7,5 +7,5 @@ workers_subdomain = "darren-fishell"
 # d1_name           = "la-metro-installs"
 
 # Prefer env vars over committing secrets:
-#   export TF_VAR_transit_api_key='…'   # or: wrangler secret put on query Worker
+#   export TF_VAR_swiftly_api_key='…'   # or: wrangler secret put on query Worker
 #   export TF_VAR_admin_api_key='…'     # or: wrangler secret put on auth Worker

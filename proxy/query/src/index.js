@@ -1,19 +1,29 @@
 /**
  * Query Worker — validates per-install Bearer tokens against shared D1, then
- * serves live departures from the configured upstream (Transit App for
- * validation today; Swiftly GTFS-RT later behind the same app contract).
+ * serves live departures from the Swiftly snapshot stored in D1.
+ *
+ * Phones never call Swiftly. Only the one-minute Cron Trigger refreshes the
+ * full lametro-rail trip-updates feed. GET /v1/station-departures reads that
+ * snapshot from isolate memory or D1 and filters it.
  *
  * GET /health
  * GET /v1/station-departures?lat=…&lon=…&route_ids=…&stop_ids=…  (Bearer)
- * GET /v1/departures?global_stop_ids=…                           (Bearer, raw Transit passthrough)
+ * GET /v1/departures?stop_ids=…                                  (Bearer)
  */
 
-const TRANSIT_BASE = "https://external.transitapp.com";
-const QUERY_LIMIT_PER_TOKEN_PER_DAY = 200;
-const STATION_CACHE_TTL_MS = 30_000;
+import { filterDepartures, normalizeTripUpdateFeeds } from "./swiftly.js";
 
-/** Short per-isolate cache to avoid burning upstream quota on rapid re-opens. */
-const stationCache = new Map();
+const SWIFTLY_BASE = "https://api.goswift.ly/real-time";
+const SWIFTLY_AGENCIES = ["lametro-rail"];
+const QUERY_LIMIT_PER_TOKEN_PER_DAY = 200;
+const CRON_INTERVAL_MS = 60_000;
+/** Serve a snapshot across a missed cron tick, then require a fresh cron fill. */
+const SNAPSHOT_MAX_AGE_MS = 180_000;
+const SNAPSHOT_ROW_ID = 1;
+
+/** Per-isolate snapshot so repeat station opens do not re-parse D1 JSON. */
+let memorySnapshot = null;
+let refreshInFlight = null;
 
 export default {
   async fetch(request, env, ctx) {
@@ -24,6 +34,10 @@ export default {
       return json({ error: message }, 500);
     }
   },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(refreshSnapshot(env));
+  },
 };
 
 async function handle(request, env, ctx) {
@@ -33,7 +47,14 @@ async function handle(request, env, ctx) {
 
   const url = new URL(request.url);
   if (url.pathname === "/health" || url.pathname === "/") {
-    return json({ ok: true, service: "la-metro-query" });
+    return json({
+      ok: true,
+      service: "la-metro-query",
+      upstream: "swiftly",
+      refresh: "cron",
+      cron_seconds: CRON_INTERVAL_MS / 1000,
+      snapshot_max_age_seconds: SNAPSHOT_MAX_AGE_MS / 1000,
+    });
   }
 
   if (url.pathname === "/v1/station-departures" && request.method === "GET") {
@@ -41,7 +62,7 @@ async function handle(request, env, ctx) {
   }
 
   if (url.pathname === "/v1/departures" && request.method === "GET") {
-    return rawDepartures(request, url, env, ctx);
+    return stopDepartures(request, url, env, ctx);
   }
 
   return json({ error: "Not found" }, 404);
@@ -49,8 +70,7 @@ async function handle(request, env, ctx) {
 
 /**
  * Provider-agnostic station departures endpoint used by the Light Phone tool.
- * Today backed by Transit App's single-call /v4/public/nearby_routes; later
- * swappable to Swiftly GTFS-RT without changing the APK.
+ * Reads the cached full-system snapshot. Phone traffic never calls Swiftly.
  */
 async function stationDepartures(request, url, env, ctx) {
   const install = await requireInstall(request, env);
@@ -62,141 +82,147 @@ async function stationDepartures(request, url, env, ctx) {
     return json({ error: "Missing or invalid lat/lon query parameters" }, 400);
   }
 
-  const routeFilter = parseCsv(url.searchParams.get("route_ids"));
-  const stopFilter = parseCsv(url.searchParams.get("stop_ids"));
-  const cacheKey = [
-    lat.toFixed(4),
-    lon.toFixed(4),
-    [...routeFilter].sort().join(","),
-    [...stopFilter].sort().join(","),
-  ].join("|");
+  return serveFilteredSnapshot(request, url, env, ctx, install);
+}
 
-  const nowMs = Date.now();
-  const cached = stationCache.get(cacheKey);
-  if (cached && nowMs - cached.storedAt < STATION_CACHE_TTL_MS) {
-    return json(cached.payload, 200, { "X-Proxy-Cache": "HIT" });
-  }
+async function stopDepartures(request, url, env, ctx) {
+  const install = await requireInstall(request, env);
+  if (install instanceof Response) return install;
+  return serveFilteredSnapshot(request, url, env, ctx, install);
+}
 
-  const day = new Date(nowMs).toISOString().slice(0, 10);
+async function serveFilteredSnapshot(request, url, env, ctx, install) {
+  const day = new Date().toISOString().slice(0, 10);
   const allowed = await consumeDailyQuota(env.DB, install.id, day, QUERY_LIMIT_PER_TOKEN_PER_DAY);
   if (!allowed) {
     return json({ error: "Daily query limit exceeded for this install" }, 429);
   }
 
-  const key = env.TRANSIT_API_KEY;
-  if (!key) {
-    return json(
-      {
-        error:
-          "TRANSIT_API_KEY is not configured. Set via Terraform or wrangler secret put on the query Worker.",
-      },
-      503,
-    );
-  }
+  const snapshotResult = await getSnapshot(env);
+  if (snapshotResult instanceof Response) return snapshotResult;
 
-  const upstream = new URL(`${TRANSIT_BASE}/v4/public/nearby_routes`);
-  upstream.searchParams.set("lat", String(lat));
-  upstream.searchParams.set("lon", String(lon));
-  upstream.searchParams.set("max_distance", "220");
-  upstream.searchParams.set("expand_search", "false");
-  upstream.searchParams.set("merge_platform_stops", "true");
-  upstream.searchParams.set("should_update_realtime", "true");
-  upstream.searchParams.set("max_num_departures", "4");
-  upstream.searchParams.set("include_stops_and_shapes", "false");
+  const routeFilter = parseCsv(url.searchParams.get("route_ids"));
+  const stopFilter = parseCsv(
+    url.searchParams.get("stop_ids") || url.searchParams.get("global_stop_ids"),
+  );
+  const payload = filterDepartures(snapshotResult.snapshot, routeFilter, stopFilter);
 
-  const response = await fetch(upstream.toString(), {
-    headers: {
-      apiKey: key,
-      Accept: "application/json",
-    },
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    return json(
-      { error: `Upstream returned HTTP ${response.status}`, detail: errText.slice(0, 300) },
-      response.status >= 500 ? 502 : response.status,
-    );
-  }
-
-  const raw = await response.json();
-  const payload = normalizeTransitNearby(raw, routeFilter, stopFilter, Math.floor(nowMs / 1000));
-  stationCache.set(cacheKey, { storedAt: nowMs, payload });
-
-  const nowIso = new Date(nowMs).toISOString();
+  const nowIso = new Date().toISOString();
   ctx.waitUntil(
     env.DB.prepare(`UPDATE installs SET last_seen_at = ? WHERE id = ?`).bind(nowIso, install.id).run(),
   );
 
-  return json(payload, 200, { "X-Proxy-Cache": "MISS" });
+  return json(payload, 200, {
+    "X-Proxy-Cache": snapshotResult.cache,
+    "X-Snapshot-Age-Ms": String(snapshotResult.ageMs),
+  });
 }
 
-function normalizeTransitNearby(raw, routeFilter, stopFilter, fetchedAtSec) {
-  const normalizedFilter = new Set([...routeFilter].map(normalizeRouteId));
-  const departures = [];
-  const routes = Array.isArray(raw?.nearby_routes) ? raw.nearby_routes : [];
-
-  for (const route of routes) {
-    const rtRouteId = route.real_time_route_id != null ? String(route.real_time_route_id) : "";
-    const shortName = route.route_short_name != null ? String(route.route_short_name) : "";
-    const normRt = normalizeRouteId(rtRouteId);
-
-    if (normalizedFilter.size > 0) {
-      const matched =
-        (normRt && normalizedFilter.has(normRt)) ||
-        (shortName && normalizedFilter.has(shortName));
-      if (!matched) continue;
-    }
-
-    const itineraries = Array.isArray(route.merged_itineraries)
-      ? route.merged_itineraries
-      : Array.isArray(route.itineraries)
-        ? route.itineraries
-        : [];
-
-    for (const it of itineraries) {
-      const dirId = typeof it.direction_id === "number" ? it.direction_id : null;
-      const stop = it.closest_stop || null;
-      const stopId =
-        (stop?.rt_stop_id != null ? String(stop.rt_stop_id) : null) ??
-        (stop?.raw_stop_id != null ? String(stop.raw_stop_id) : null);
-
-      if (stopFilter.size > 0 && stopId && !stopFilter.has(stopId)) {
-        // Keep if parent_station matches nothing; wait — Transit's closest_stop on rail
-        // is already the GTFS platform stop_id (e.g. 80211, 80122), so allow mismatch only
-        // when stopId is null. Still keep if route matched and stopId wasn't in filter
-        // (e.g. slight GTFS stop_id drift between feed versions).
-      }
-
-      const items = Array.isArray(it.schedule_items) ? it.schedule_items : [];
-      for (const item of items) {
-        const epoch = item.departure_time ?? item.arrival_time;
-        if (typeof epoch !== "number") continue;
-        departures.push({
-          route_id: rtRouteId || shortName,
-          line: shortName,
-          direction_id: dirId,
-          stop_id: stopId,
-          epoch_seconds: epoch,
-          live: Boolean(item.is_real_time),
-          cancelled: Boolean(item.is_cancelled),
-        });
-      }
-    }
+async function getSnapshot(env) {
+  const nowMs = Date.now();
+  if (memorySnapshot && nowMs - memorySnapshot.storedAt < SNAPSHOT_MAX_AGE_MS) {
+    return {
+      snapshot: memorySnapshot.snapshot,
+      cache: "HIT",
+      ageMs: nowMs - memorySnapshot.storedAt,
+    };
   }
 
-  departures.sort((a, b) => a.epoch_seconds - b.epoch_seconds);
-  return {
-    source: "transit",
-    fetched_at: fetchedAtSec,
-    departures,
-  };
+  const cached = await readCachedSnapshot(env.DB);
+  if (cached && nowMs - cached.storedAt < SNAPSHOT_MAX_AGE_MS) {
+    memorySnapshot = cached;
+    return {
+      snapshot: cached.snapshot,
+      cache: "HIT",
+      ageMs: nowMs - cached.storedAt,
+    };
+  }
+
+  return json({ error: "Live snapshot is not ready" }, 503);
 }
 
-function normalizeRouteId(id) {
-  const trimmed = String(id || "").trim();
-  const dash = trimmed.indexOf("-");
-  return dash > 0 ? trimmed.slice(0, dash) : trimmed;
+async function refreshSnapshot(env) {
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    const key = env.SWIFTLY_API_KEY;
+    if (!key) {
+      throw new Error(
+        "SWIFTLY_API_KEY is not configured. Set via wrangler secret put on the query Worker.",
+      );
+    }
+
+    const feeds = await Promise.all(
+      SWIFTLY_AGENCIES.map((agency) => fetchAgencyFeed(agency, key)),
+    );
+    const storedAt = Date.now();
+    const snapshot = normalizeTripUpdateFeeds(feeds, Math.floor(storedAt / 1000));
+    const record = { storedAt, snapshot };
+    memorySnapshot = record;
+    await writeCachedSnapshot(env.DB, record);
+    return record;
+  })();
+
+  try {
+    return await refreshInFlight;
+  } finally {
+    refreshInFlight = null;
+  }
+}
+
+async function fetchAgencyFeed(agency, key) {
+  const upstream = new URL(`${SWIFTLY_BASE}/${agency}/gtfs-rt-trip-updates`);
+  upstream.searchParams.set("format", "json");
+  const response = await fetch(upstream.toString(), {
+    headers: {
+      Authorization: key,
+      Accept: "application/json",
+    },
+  });
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 200);
+    throw new Error(`Swiftly ${agency} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+  }
+  return response.json();
+}
+
+async function ensureSnapshotTable(db) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS swiftly_snapshot (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        stored_at INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      )`,
+    )
+    .run();
+}
+
+async function readCachedSnapshot(db) {
+  try {
+    await ensureSnapshotTable(db);
+    const row = await db
+      .prepare(`SELECT stored_at, payload FROM swiftly_snapshot WHERE id = ?`)
+      .bind(SNAPSHOT_ROW_ID)
+      .first();
+    if (!row?.payload || typeof row.stored_at !== "number") return null;
+    const snapshot = JSON.parse(row.payload);
+    if (!snapshot?.departures) return null;
+    return { storedAt: row.stored_at, snapshot };
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedSnapshot(db, record) {
+  await ensureSnapshotTable(db);
+  await db
+    .prepare(
+      `INSERT INTO swiftly_snapshot (id, stored_at, payload) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET stored_at = excluded.stored_at, payload = excluded.payload`,
+    )
+    .bind(SNAPSHOT_ROW_ID, record.storedAt, JSON.stringify(record.snapshot))
+    .run();
 }
 
 function parseCsv(value) {
@@ -207,61 +233,6 @@ function parseCsv(value) {
       .map((s) => s.trim())
       .filter(Boolean),
   );
-}
-
-async function rawDepartures(request, url, env, ctx) {
-  const install = await requireInstall(request, env);
-  if (install instanceof Response) return install;
-
-  const day = new Date().toISOString().slice(0, 10);
-  const allowed = await consumeDailyQuota(env.DB, install.id, day, QUERY_LIMIT_PER_TOKEN_PER_DAY);
-  if (!allowed) {
-    return json({ error: "Daily query limit exceeded for this install" }, 429);
-  }
-
-  const key = env.TRANSIT_API_KEY;
-  if (!key) {
-    return json(
-      {
-        error:
-          "TRANSIT_API_KEY is not configured. Set via Terraform or wrangler secret put on the query Worker.",
-      },
-      503,
-    );
-  }
-
-  const stopIds = url.searchParams.get("global_stop_ids");
-  if (!stopIds) {
-    return json({ error: "Missing query parameter global_stop_ids" }, 400);
-  }
-
-  const upstream = new URL(`${TRANSIT_BASE}/v4/public/stop_departures`);
-  upstream.searchParams.set("global_stop_ids", stopIds);
-  upstream.searchParams.set("should_update_realtime", url.searchParams.get("should_update_realtime") ?? "true");
-  upstream.searchParams.set("max_num_departures", url.searchParams.get("max_num_departures") ?? "3");
-  upstream.searchParams.set("merge_platform_stops", url.searchParams.get("merge_platform_stops") ?? "true");
-  upstream.searchParams.set("exclude_terminal_arrivals", url.searchParams.get("exclude_terminal_arrivals") ?? "true");
-
-  const response = await fetch(upstream.toString(), {
-    headers: {
-      apiKey: key,
-      Accept: "application/json",
-    },
-  });
-
-  const now = new Date().toISOString();
-  ctx.waitUntil(
-    env.DB.prepare(`UPDATE installs SET last_seen_at = ? WHERE id = ?`).bind(now, install.id).run(),
-  );
-
-  const body = await response.text();
-  return new Response(body, {
-    status: response.status,
-    headers: {
-      "Content-Type": response.headers.get("Content-Type") ?? "application/json",
-      ...corsHeaders(),
-    },
-  });
 }
 
 async function requireInstall(request, env) {

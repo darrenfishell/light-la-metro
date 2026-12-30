@@ -18,8 +18,8 @@ Stations, schedules and map geometry are bundled in `tool/src/main/assets/metro.
 
 Live predictions are served through a small open-source proxy in [`proxy/`](proxy) (provisioned with Terraform in [`infrastructure/cloudflare/`](infrastructure/cloudflare)) so API keys never ship inside the APK and the upstream feed can be swapped without rebuilding the tool:
 
-- **Current setup:** Two Cloudflare Workers (`la-metro-auth` and `la-metro-query`) backed by a shared Cloudflare D1 database (`la-metro-installs`). On first request, the tool registers once via `POST /v1/register` to receive a per-install Bearer token (only a SHA-256 hash is stored in D1). Opening a station calls `GET /v1/station-departures`, which serves a normalized JSON payload with a 30-second cache and currently queries the [Transit App API](https://transitapp.com/partners/apis) (free validation tier, ~1,500 calls/month).
-- **Planned API path:** A direct LA Metro / Swiftly GTFS-RT API key (`lametro-rail` and `lametro`) has been requested for production scale. Once issued, `la-metro-query` will be rewired behind the same `/v1/station-departures` contract — no APK changes will be required for installed devices.
+- **Current setup:** Two Cloudflare Workers (`la-metro-auth` and `la-metro-query`) backed by a shared Cloudflare D1 database (`la-metro-installs`). On first request, the tool registers once via `POST /v1/register` to receive a per-install Bearer token (only a SHA-256 hash is stored in D1). Opening a station calls `GET /v1/station-departures`, which serves a normalized JSON payload from a proxy-side snapshot.
+- **Live upstream:** a one-minute Cron Trigger on `la-metro-query` pulls the full-system [Swiftly GTFS-RT trip-updates](https://docs.goswift.ly/docs/realtime-standalone/613d1d7f1eae3-gtfs-rt-trip-updates) feed for `lametro-rail` and stores that snapshot in D1. Station requests only read that snapshot and never call Swiftly. The `/v1/station-departures` contract is unchanged, so installed tools keep working. G and J stations keep using the bundled schedule until a bus feed is added.
 
 ## Build and run
 
@@ -77,7 +77,7 @@ The bus GTFS feed has an end date (shown on the Service screen), so the busway s
 
 ## Known limits
 
-- Live arrivals currently run on the Transit App API validation tier while awaiting the direct LA Metro / Swiftly GTFS-RT key; stations fall back automatically to bundled GTFS schedules when offline or unavailable.
+- Live arrivals come from the proxy’s cached Swiftly rail snapshot; G and J busway stations, and any station that is offline or unavailable, fall back automatically to bundled GTFS schedules.
 - Transfer levels are hand-entered and unverified.
 
 Built with the [Light SDK](https://github.com/lightphone/light-sdk).

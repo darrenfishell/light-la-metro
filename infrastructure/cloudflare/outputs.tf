@@ -12,7 +12,7 @@ output "auth_worker_url" {
 }
 
 output "query_worker_url" {
-  description = "Departures Worker (GET /v1/departures with Bearer token)."
+  description = "Departures Worker (GET /v1/station-departures with Bearer token)."
   value       = try(cloudflare_worker.query.subdomain.url, "https://${var.query_worker_name}.${var.workers_subdomain}.workers.dev")
 }
 
